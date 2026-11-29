@@ -1,3 +1,4 @@
+import { TrackTones } from './track-tones.js';
 // 오프라인 렌더링: 실시간과 같은 처리 연결로 구간을 계산한다.
 // 메모리를 아끼려고 12초씩 나눠 계산하고, 각 조각 앞의 소리를 미리 돌려 컴프·리버브 상태를 이어 붙인다.
 import { buildTrackChain, applyTrack, trackFxParams, spatialMix, spreadShift, buildMaster, applyMaster, sendAmt } from './mixgraph.js';
@@ -45,6 +46,10 @@ export async function renderRange(E, a, b, onChunk, opt = {}) {
       applyTrack(fxc, mix, false, ctx, ref, true);
       fxc.fader.gain.value = dbToLin(t.volumeDb);
       const [L, R] = await readWindow(E.srcView(t), w0, c1);
+      if(t.mix.fixed?.on) {
+        const filter=new TrackTones(t.mix.fixed);
+        for(let i=0;i<L.length;i++) {L[i]=filter.sample(L[i],0,w0+i);R[i]=filter.sample(R[i],1,w0+i);}
+      }
       if (opt.inputFade) fadeBuffer(L, R, w0, opt.inputFade);
       const buf = ctx.createBuffer(2, L.length, SR);
       buf.copyToChannel(L, 0); buf.copyToChannel(R, 1);

@@ -6,7 +6,8 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
+import hashlib
+from functools import lru_cache
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,12 @@ def sanitize_model_name(name: str) -> str:
     return cleaned[:48]
 
 
+@lru_cache(maxsize=128)
+def _digest_file(path: Path, size: int, modified_ns: int) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
 @dataclass
 class VoiceModelInfo:
     name: str
@@ -29,9 +36,19 @@ class VoiceModelInfo:
     sample_rate: int = 48000
     embedder_model: str = "contentvec"
 
+    @property
+    def revision(self) -> str:
+        parts = [self.embedder_model]
+        for path in (self.pth_path, self.index_path):
+            if path:
+                st = path.stat()
+                parts.append(_digest_file(path, st.st_size, st.st_mtime_ns))
+        return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
     def to_dict(self) -> dict:
         return {
             "name": self.name,
+            "revision": self.revision,
             "has_index": self.index_path is not None,
             "sample_rate": self.sample_rate,
             "embedder_model": self.embedder_model,
@@ -104,6 +121,8 @@ class MultiVoiceEngine:
         if index_bytes:
             idx_path = target_dir / f"{safe_name}.index"
             idx_path.write_bytes(index_bytes)
+        else:
+            (target_dir / f"{safe_name}.index").unlink(missing_ok=True)
 
         meta = {
             "sample_rate": sample_rate,
@@ -226,86 +245,30 @@ class MultiVoiceEngine:
         protect: float = 0.38,
         volume_envelope: float = 0.35,
         f0_method: str = "rmvpe",
-        max_chunk_sec: float = 25.0,
-        crossfade_ms: float = 80.0,
+        model_revision: str | None = None,
     ) -> str:
-        """긴 보컬을 에너지 최소(호흡/무음) 구간으로 분할 추론 후 Equal-Power Crossfade 병합."""
-        models = self.list_models()
-        if model_name not in models:
+        """Load the model once and use Applio's own context-aware chunking."""
+        info = self.list_models().get(model_name)
+        if info is None:
             raise KeyError(f"등록되지 않은 모델: {model_name}")
-        info = models[model_name]
-
-        audio, sr = sf.read(input_wav, dtype="float32")
-        if audio.ndim == 2:
-            audio = audio.mean(axis=1)
-
-        total_samples = len(audio)
-        max_chunk_samples = int(max_chunk_sec * sr)
-        fade_samples = int((crossfade_ms / 1000.0) * sr)
-
-        split_points = [0]
-        cursor = 0
-        while cursor + max_chunk_samples < total_samples:
-            search_start = cursor + int(max_chunk_samples * 0.7)
-            search_end = min(cursor + max_chunk_samples, total_samples - fade_samples)
-            window = audio[search_start:search_end]
-            win_len = max(1, int(sr * 0.1))
-            if len(window) > win_len:
-                energy = np.convolve(window**2, np.ones(win_len), mode="valid")
-                best_offset = int(np.argmin(energy)) + win_len // 2
-                cut = search_start + best_offset
-            else:
-                cut = search_end
-            split_points.append(cut)
-            cursor = cut
-        split_points.append(total_samples)
-
-        converted_chunks: list[np.ndarray] = []
-        out_sr = sr
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            for i in range(len(split_points) - 1):
-                s = max(0, split_points[i] - (fade_samples if i > 0 else 0))
-                e = min(total_samples, split_points[i + 1] + (fade_samples if i < len(split_points) - 2 else 0))
-                chunk_in = tmp_path / f"in_{i}.wav"
-                chunk_out = tmp_path / f"out_{i}.wav"
-                sf.write(str(chunk_in), audio[s:e], sr, subtype="PCM_24")
-
-                infer_args = [
-                    "infer",
-                    "--pitch", str(pitch_shift),
-                    "--index_rate", str(index_rate),
-                    "--volume_envelope", str(volume_envelope),
-                    "--protect", str(protect),
-                    "--f0_method", f0_method,
-                    "--input_path", str(chunk_in),
-                    "--output_path", str(chunk_out),
-                    "--pth_path", str(info.pth_path),
-                    "--embedder_model", info.embedder_model,
-                    "--export_format", "WAV",
-                    "--split_audio", "False",
-                    "--clean_audio", "False",
-                ]
-                if info.index_path:
-                    infer_args += ["--index_path", str(info.index_path)]
-
-                self._run_applio(infer_args)
-                c_audio, out_sr = sf.read(str(chunk_out), dtype="float32")
-                if c_audio.ndim == 2:
-                    c_audio = c_audio.mean(axis=1)
-                converted_chunks.append(c_audio)
-
-        fade_out_sr = int((crossfade_ms / 1000.0) * out_sr)
-        merged = converted_chunks[0]
-        for nxt in converted_chunks[1:]:
-            ov = min(fade_out_sr * 2, len(merged), len(nxt))
-            if ov > 0:
-                t = np.linspace(0.0, np.pi / 2.0, ov, dtype=np.float32)
-                blended = merged[-ov:] * np.cos(t) + nxt[:ov] * np.sin(t)
-                merged = np.concatenate([merged[:-ov], blended, nxt[ov:]])
-            else:
-                merged = np.concatenate([merged, nxt])
-
-        sf.write(output_wav, merged, out_sr, subtype="PCM_24")
-        return output_wav
+        if model_revision and model_revision != info.revision:
+            raise ValueError("저장된 테이크와 서버 모델 버전이 다릅니다. 새 변환을 선택하세요.")
+        source, dest = Path(input_wav).resolve(), Path(output_wav).resolve()
+        self._run_applio([
+            "infer", "--pitch", str(pitch_shift), "--index-rate", str(index_rate if info.index_path else 0),
+            "--volume-envelope", str(volume_envelope), "--protect", str(protect), "--f0-method", f0_method,
+            "--input-path", str(source), "--output-path", str(dest), "--pth-path", str(info.pth_path),
+            "--index-path", str(info.index_path or ""), "--embedder-model", info.embedder_model,
+            "--export-format", "WAV",
+        ])
+        original = sf.info(source)
+        if not dest.is_file():
+            raise RuntimeError("Applio가 결과 WAV를 만들지 못했습니다.")
+        audio, rate = sf.read(dest, dtype="float32", always_2d=True)
+        expected = round(original.frames * rate / original.samplerate)
+        if not len(audio) or not np.isfinite(audio).all() or abs(len(audio) - expected) > rate * .12:
+            raise ValueError("보컬 변환 결과의 길이 또는 샘플 값이 올바르지 않습니다.")
+        if len(audio) != expected:
+            audio = np.pad(audio[:expected], ((0, max(0, expected-len(audio))), (0, 0)))
+            sf.write(dest, audio, rate, subtype="PCM_24")
+        return str(dest)

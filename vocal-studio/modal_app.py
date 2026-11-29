@@ -10,12 +10,14 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
+APPLIO_REV = "b04a24baec709cbfac1e4bb9e960dde730906b62"
+
 # DAW(GitHub Pages)에서 부르는 서버. 잔향 제거와 목소리 변환(RVC)만 한다.
 DAW_ORIGINS = ["https://hunjeh404.github.io"]
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg", "git", "libsndfile1", "build-essential", "wget")
+    .apt_install("ffmpeg", "git", "libsndfile1", "build-essential", "wget", "libportaudio2", "libgomp1", "libgl1", "libglib2.0-0")
     .pip_install(
         "torch==2.4.1",
         "torchaudio==2.4.1",
@@ -31,9 +33,10 @@ image = (
     )
     .run_commands(
         "mkdir -p /opt/external",
-        "git clone --depth 1 https://github.com/IAHispano/Applio.git /opt/external/Applio",
-        "pip install --no-cache-dir -r /opt/external/Applio/requirements.txt || true",
-        "cd /opt/external/Applio && (python core.py prerequisites --pretraineds_hifigan True --models True --exe False || python rvc/lib/tools/prerequisites_download.py || true)",
+        f"git init /opt/external/Applio && cd /opt/external/Applio && git fetch --depth 1 https://github.com/IAHispano/Applio.git {APPLIO_REV} && git checkout --detach FETCH_HEAD",
+        "cd /opt/external/Applio && python -m venv .venv && .venv/bin/pip install -r requirements-engine.txt",
+        "cd /opt/external/Applio && .venv/bin/python core.py infer --help && .venv/bin/python core.py prerequisites --no-pretraineds-hifigan --models --no-exe",
+        "cd /opt/external/Applio && test -s rvc/models/predictors/rmvpe.pt && test -s rvc/models/embedders/contentvec/pytorch_model.bin && test -s rvc/models/embedders/contentvec/config.json",
     )
     .add_local_dir("pipeline", remote_path="/root/pipeline")
 )
@@ -81,7 +84,7 @@ def worker_dereverb(job_id: str, in_wav: str):
 
 
 @app.function(gpu="L4", volumes={"/data": vol}, timeout=1200)
-def worker_convert(job_id: str, in_wav: str, model_name: str, pitch_shift: int, index_rate: float, protect: float):
+def worker_convert(job_id: str, in_wav: str, model_name: str, pitch_shift: int, index_rate: float, protect: float, model_revision: str = ""):
     from pipeline.voice_engine import MultiVoiceEngine
 
     job_dir = JOBS_DIR / job_id
@@ -96,6 +99,7 @@ def worker_convert(job_id: str, in_wav: str, model_name: str, pitch_shift: int, 
             pitch_shift=pitch_shift,
             index_rate=index_rate,
             protect=protect,
+            model_revision=model_revision,
         )
         vol.commit()
         _set_job(job_id, "done", 100, "목소리 변환 완료")
@@ -172,11 +176,12 @@ async def start_convert(
     model_name: str = Form(...),
     pitch_shift: int = Form(0),
     index_rate: float = Form(0.65),
+    model_revision: str = Form(""),
     protect: float = Form(0.38),
 ):
     job_id, in_path = await _save_input(file)
     _set_job(job_id, "queued", 5, "GPU 깨우는 중")
-    worker_convert.spawn(job_id, str(in_path), model_name, pitch_shift, index_rate, protect)
+    worker_convert.spawn(job_id, str(in_path), model_name, pitch_shift, index_rate, protect, model_revision)
     return {"job_id": job_id}
 
 

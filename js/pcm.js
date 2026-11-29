@@ -1,3 +1,4 @@
+import { regionGain } from './guide-regions.js';
 // 저장해 둔 16비트 원본에서 타임라인 구간 [w0, w1)을 클립·페이드대로 읽어 실수 배열로 만든다.
 // 메인 스레드와 분석 워커가 함께 쓴다. v: { segs, srcs: { sid: { file, ch, scale } } }
 // 음원별 배율(0dB 넘는 부분 보존용)까지 되돌린 실제 크기로 돌려준다.
@@ -18,10 +19,10 @@ export async function readWindow(v, w0, w1) {
     const cnt = d.length / ch;
     for (let i = 0; i < cnt; i++) {
       const pos = a + i;
-      let g = 1;
-      const dd = pos - s.start;
+      let g=regionGain(pos,s);
+      const dd = pos - (s.fadeStart ?? s.start);
       if (dd < s.fi) g *= Math.sin(HALF_PI * dd / s.fi);
-      const e = s.end - pos;
+      const e=(s.fadeEnd ?? s.end)-pos;
       if (e < s.fo) g *= Math.sin(HALF_PI * e / s.fo);
       const l = d[i * ch] * k * g;
       L[pos - w0] += l;

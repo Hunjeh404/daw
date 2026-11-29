@@ -1,7 +1,5 @@
-// 목소리 서버(vocal-studio, Modal GPU): 보컬 트랙 잔향 제거와 목소리 변환.
-// 잔향 제거는 보컬·백보컬 트랙이 젖어 있을 때 자동으로 돌고, 음원 자리는 그대로 둔 채 소리만 바꾼다.
-// 결과는 프로젝트에 저장하지 않는다. 프로젝트를 열고 음원을 연결하면 다시 돌린다.
-// 목소리 변환 트랙은 어떤 보컬을 어떤 모델로 바꿨는지만 저장하고, 열 때 다시 만든다.
+import { saveTake,cachedTake } from './voice-cache.js';
+import { onsetLag } from './vocal-timing.js';
 import { SR, newClipId } from './engine.js';
 import { readWindow } from './pcm.js';
 import { Stats } from './stats.js';
@@ -25,7 +23,7 @@ const status = new WeakMap();
 export const statusOf = (src) => (src && status.get(src)) || null;
 const isVocal = (t) => t.cat === 'vocal' || t.cat === 'backing';
 export const trackSource = (E, t) => (t.home ? E.sources.get(E.versionSid(t.home)) : null);
-export const canDereverb = (E, t) => !E.guided && isVocal(t) && !t.mix.ref && !trackSource(E, t)?.vc;
+export const canDereverb = (E, t) => isVocal(t) && !t.mix.ref && !trackSource(E, t)?.vc;
 
 async function api(path, init = {}) {
   if (!server.url) throw new Error('목소리 서버 주소가 없습니다.');
@@ -61,13 +59,23 @@ const wholeView = (src) => ({
 });
 
 // 잔향 정도 (analyze-worker와 같은 Stats.spread). 클수록 마른 소리
-async function spreadOf(src) {
-  const v = wholeView(src), st = new Stats();
-  for (let w0 = 0; w0 < src.frames; w0 += WIN) {
-    const [L, R] = await readWindow(v, w0, Math.min(src.frames, w0 + WIN));
-    st.push(L, R, 1);
+async function tailEvidence(src) {
+  const v=wholeView(src),st=new Stats(),env=[];
+  for(let start=0;start<src.frames;start+=WIN) {
+    const [L,R]=await readWindow(v,start,Math.min(src.frames,start+WIN));st.push(L,R,1);
+    for(let at=0;at<L.length;at+=1764) {
+      let power=0;const end=Math.min(at+1764,L.length);
+      for(let i=at;i<end;i++) power+=L[i]**2+R[i]**2;
+      env.push(10*Math.log10(power/(2*(end-at))+1e-12));
+    }
   }
-  return st.result().spread;
+  let tails=0;
+  for(let i=1;i+5<env.length;i++) {
+    const fall=env[i]-env[i+5];
+    if(env[i]<-50 || fall<7 || fall>26) continue;
+    if(env.slice(i+1,i+6).every((v,j)=>v<env[i+j]+.6 && v>env[i+j]-8)){tails++;i+=5;}
+  }
+  const spread=st.result().spread;return spread!=null && spread<WET_SPREAD && tails>=2;
 }
 
 // 음원을 16비트 WAV로. 0dB를 넘는 음원은 줄여 보내고 받은 뒤 되돌린다
@@ -119,12 +127,21 @@ async function runJob(path, src, fields, onMsg) {
 // 받은 WAV를 원래 음원과 같은 길이·채널로 맞춘 AudioBuffer로
 async function fitBuffer(E, blob, src, gain) {
   const dec = await E.ctx.decodeAudioData(await blob.arrayBuffer());
-  const buf = E.ctx.createBuffer(src.ch, src.frames, SR);
+  if(!dec.length || Math.abs(dec.length-src.frames)>SR*.12) throw Error('서버 결과의 길이가 입력과 다릅니다.');
+  const n=Math.min(src.frames,dec.length),width=Math.min(2*SR,Math.floor(n/3)),pairs=[];
+  if(src.file && width>.3*SR) {
+    const v=wholeView(src),L=dec.getChannelData(0),R=dec.getChannelData(dec.numberOfChannels-1);
+    for(const f of [0,.5,1]) {
+      const a=Math.round(f*(n-width)),b=a+width;pairs.push([...await readWindow(v,a,b),L.subarray(a,b),R.subarray(a,b)]);
+    }
+  }
+  const lag=onsetLag(pairs),buf=E.ctx.createBuffer(src.ch,src.frames,SR);
+  buf.dawTiming={inputFrames:src.frames,outputFrames:dec.length,lag};
   const k = 1 / gain;
   for (let c = 0; c < src.ch; c++) {
     const from = dec.getChannelData(Math.min(c, dec.numberOfChannels - 1)), to = buf.getChannelData(c);
-    const n = Math.min(from.length, to.length);
-    for (let i = 0; i < n; i++) to[i] = from[i] * k;
+    const end=Math.min(to.length,from.length-lag);
+    for(let i=Math.max(0,-lag);i<end;i++) to[i]=from[i+lag]*k;
   }
   return buf;
 }
@@ -134,7 +151,8 @@ const SOUND = ['file', 'peaks', 'scale', 'fileId', 'float', 'idx'];
 function useSound(E, src, sound) {
   E.srcIdx.delete(src.idx);
   for (const k of SOUND) src[k] = sound[k];
-  E.srcIdx.set(src.idx, src);
+  E.srcIdx.set(src.idx,src);
+  for(const take of Object.values(src.sounds || {})) E.srcIdx.set(take.idx,{...src,...take});
   for (const t of E.tracks) if (t.clips.some((c) => E.versionSid(c.sid) === src.sid)) E.updateSegs(t);
 }
 const pick = (s) => Object.fromEntries(SOUND.map((k) => [k, s[k]]));
@@ -156,14 +174,26 @@ export function autoVoice(E, changed) {
       job.again = false;
       for (const t of E.tracks.filter((x) => canDereverb(E, x))) {
         const src = trackSource(E, t);
-        if (!src || src.missing || src.sounds) continue;
+        if(E.guidedPending || !src || src.missing || src.sounds) continue;
         const s = status.get(src);
         if (s && s.state !== 'off') continue;
-        if (!server.url) { status.set(src, { state: 'off', msg: '목소리 서버 주소를 넣으면 자동으로 잔향을 뺍니다.' }); changed(); continue; }
-        await dereverb(E, src, changed);
+        const saved=t.mix.voiceDry;
+        if(saved && saved.version===(t.mix.version || 'source')) {
+          const take=await cachedTake(E,saved.key,src);
+          if(E.sources.get(src.sid)!==src) continue;
+          if(take) {src.sounds={wet:pick(src),dry:take};src.dryOn=false;setDry(E,src,saved.on);
+            status.set(src,{state:'done',msg:'저장한 잔향 보정'});changed();continue;}
+        }
+        const candidate=await tailEvidence(src);
+        if(status.get(src)?.state!=='run' && !src.sounds)
+          status.set(src,{state:'ready',msg:candidate ? '감쇠 꼬리가 반복됩니다. 선택 구간의 잔향을 비교해 보세요.' : '강한 잔향 근거가 적습니다. 필요하면 직접 구간을 보정할 수 있습니다.'});
+        changed();
       }
       for (const hole of [...E.sources.values()].filter((s) => s.vc && s.missing)) {
-        const from = E.sources.get(E.versionSid(hole.vc.from));
+        const cached=await cachedTake(E,hole.vc.cacheId,hole);
+        if(E.sources.get(hole.sid)!==hole) continue;
+        if(cached) {hole.missing=false;useSound(E,hole,cached);E.applyAll();changed();continue;}
+        const from=E.sources.get(E.versionSid(hole.vc.from));
         if (!from || from.missing || ['measure', 'run'].includes(status.get(from)?.state)) continue;
         const s = status.get(hole);
         if (s && s.state !== 'off') continue;
@@ -185,24 +215,41 @@ export function retryVoice(E, changed) {
   return autoVoice(E, changed);
 }
 
-async function dereverb(E, src, changed) {
-  const say = (state, msg) => { status.set(src, { state, msg }); changed(); };
+function phrase(E,t,src) {
+  const pos=E.loop.on ? E.loop.start : E.position;
+  const seg=t.segs.find(s=>!s.overlay && s.sid===src.sid && s.start<=pos && pos<s.end);
+  if(!seg) throw Error('보컬 클립 안에 재생 위치를 잡으세요.');
+  const end=Math.min(seg.end,E.loop.on ? E.loop.end : pos+10*SR);
+  if(end<=pos || (E.loop.on && end<E.loop.end)) throw Error('하나의 보컬 클립 안에서 구간을 잡으세요.');
+  return [seg.src+pos-seg.start,seg.src+end-seg.start];
+}
+
+export async function dereverb(E,t,region,changed) {
+  const src=trackSource(E,t);
+  if(!src || status.get(src)?.state==='run') return;
+  const say=(state,msg)=>{status.set(src,{state,msg});changed();};
   try {
-    say('measure', '잔향 정도를 재는 중');
-    const sp = await spreadOf(src);
-    if (sp == null || sp >= WET_SPREAD) { say('dry', '잔향이 적어 그대로 둡니다.'); return; }
-    say('run', '잔향 제거 준비 중');
-    const { out, gain } = await runJob('/api/dereverb', src, null, (m) => say('run', m));
-    if (src.missing || !E.sources.has(src.sid)) return;          // 그사이 새 프로젝트
-    const fresh = await E.addBuffer(src.name, await fitBuffer(E, out, src, gain));
-    E.sources.delete(fresh.sid);
-    src.sounds = { wet: pick(src), dry: pick(fresh) };
-    src.dryOn = true;
-    useSound(E, src, src.sounds.dry);
-    say('done', '잔향을 뺐습니다.');
-  } catch (err) {
-    say('err', err.message);
-  }
+    const [a,b]=region ? phrase(E,t,src) : [0,src.frames],wet=src.sounds?.wet || pick(src);
+    const stride=src.ch*(wet.float?4:2),part={...src,...wet,file:wet.file.slice(a*stride,b*stride),frames:b-a};
+    say('run','잔향 보정 후보를 만드는 중');
+    const {out,gain}=await runJob('/api/dereverb',part,null,m=>say('run',m));
+    if(E.sources.get(src.sid)!==src) return;
+    const dry=await fitBuffer(E,out,part,gain),v=wholeView({...src,...wet});
+    const buf=E.ctx.createBuffer(src.ch,src.frames,SR);
+    for(let at=0;at<src.frames;at+=WIN) {
+      const channels=await readWindow(v,at,Math.min(src.frames,at+WIN));
+      for(let c=0;c<src.ch;c++) buf.copyToChannel(channels[c],c,at);
+    }
+    for(let c=0;c<src.ch;c++) {
+      const d=buf.getChannelData(c),f=dry.getChannelData(c);
+      for(let i=0;i<b-a;i++){const w=Math.min(1,a?i/441:1,b<src.frames?(b-a-1-i)/441:1);d[a+i]+=w*(f[i]-d[a+i]);}
+    }
+    const fresh=await E.addBuffer(src.name,buf,{float:true}),key=await saveTake(fresh);
+    if(E.sources.get(src.sid)!==src){await E.removeSource(fresh);return;}
+    E.sources.delete(fresh.sid);src.sounds={wet,dry:pick(fresh)};src.dryOn=false;
+    t.mix.voiceDry={key,on:true,version:t.mix.version || 'source',a,b};setDry(E,src,true);
+    say('done','잔향 보정 후보를 원음과 비교할 수 있습니다.');
+  } catch(err){say('err',err.message);}
 }
 
 async function remakeVoice(E, hole, from, changed) {
@@ -211,29 +258,34 @@ async function remakeVoice(E, hole, from, changed) {
     say('run', '목소리 다시 만드는 중');
     const { out, gain } = await runJob('/api/convert', from, convertFields(hole.vc), (m) => say('run', m));
     if (!E.sources.has(hole.sid)) return;
-    const buf = await fitBuffer(E, out, hole, gain);
-    E.fillSource(hole, await E.addBuffer(hole.name, buf, { vc: hole.vc }));
+    const buf = await fitBuffer(E,out,from,gain);
+    const fresh=await E.addBuffer(hole.name,buf,{vc:hole.vc,float:true});
+    hole.vc.cacheId=await saveTake(fresh);E.fillSource(hole,fresh);
     say('done', '');
   } catch (err) {
     say('err', err.message);
   }
 }
 
-const convertFields = (vc) => ({ model_name: vc.model, pitch_shift: vc.pitch });
+const convertFields = (vc) => ({model_name:vc.model,pitch_shift:vc.pitch,...(vc.revision?{model_revision:vc.revision}:{})});
 
 // 보컬 트랙 t를 목소리 모델로 바꿔 새 트랙으로 넣는다. 원래 트랙은 음소거
-export async function convertTrack(E, t, model, pitch, onMsg) {
+export async function convertTrack(E, t, model,pitch,onMsg,revision=null) {
   const src = trackSource(E, t);
   if (!src || src.missing) throw new Error('이 트랙의 음원이 연결되지 않았습니다.');
-  const vc = { from: t.home, model, pitch };
+  const vc={from:t.home,model,pitch,revision};
   const { out, gain } = await runJob('/api/convert', src, convertFields(vc), onMsg);
   const name = `${t.name} · ${model}`;
-  const fresh = await E.addBuffer(name, await fitBuffer(E, out, src, gain), { vc });
+  if(!E.tracks.includes(t)) throw Error('변환하는 동안 프로젝트가 변경되었습니다.');
+  const converted=await fitBuffer(E,out,src,gain);vc.timing=converted.dawTiming;
+  const fresh=await E.addBuffer(name,converted,{vc,float:true});
+  vc.cacheId=await saveTake(fresh);
   const nt = E.makeTrack(name, { cat: t.cat, color: t.color || colorFor(t.name) });
   nt.home = fresh.sid;
-  nt.clips = t.clips.filter((c) => c.sid === t.home).map((c) => ({ ...c, id: newClipId(), sid: fresh.sid }));
+  nt.clips = t.clips.map(c=>({...c,id:newClipId(),sid:c.sid===t.home ? fresh.sid : c.sid}));
   nt.volumeDb = t.volumeDb;
   nt.mix = structuredClone(t.mix);
+  delete nt.mix.voiceDry;nt.solo=t.solo;t.solo=false;
   t.muted = true;
   E.updateSegs(nt);
   E.applyAll();

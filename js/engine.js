@@ -10,6 +10,8 @@ import { wavLayout, decodedWavChunks } from './wav-chunks.js';
 import { desktopModel, mobileModel } from './demix-models.js';
 import { dbToLin } from './dsp.js';
 
+import { guideLayers } from './guide-regions.js';
+
 export const SR = 44100;
 export const BLOCK = 32768;      // 프레임 (약 0.74초)
 export const PEAK = 1024;        // 파형 한 칸이 맡는 프레임 수
@@ -156,12 +158,14 @@ export class Engine {
     Object.assign(hole, { frames:src.frames, float: !!src.float, file: src.file, peaks: src.peaks, scale: src.scale, fileId: src.fileId, missing: false });
     this.sources.delete(src.sid);
     this.srcIdx.delete(src.idx);
+    for(const take of Object.values(src.sounds || {})) this.srcIdx.delete(take.idx);
     for (const t of this.tracks) if (t.clips.some((c) => c.sid === hole.sid)) this.updateSegs(t);
   }
 
   async removeSource(src) {
     this.sources.delete(src.sid);
     this.srcIdx.delete(src.idx);
+    for(const take of Object.values(src.sounds || {})) this.srcIdx.delete(take.idx);
     if (src.fileId) await this.root.removeEntry(src.fileId + '.pcm').catch(() => {});
     for (const s of Object.values(src.sounds || {})) if (s.fileId !== src.fileId) await this.root.removeEntry(s.fileId + '.pcm').catch(() => {});   // 잔향 제거 전·후 소리
   }
@@ -290,10 +294,15 @@ export class Engine {
       s.canonical = s.sid;
       s.sid = this.versionSid(s.sid);
       const src = this.sources.get(s.sid);
-      s.idx = src ? src.idx : 0; s.ch = src ? src.ch : 2; s.k = src?.float ? 32768 : src?.scale || 1;
+      const sound=this.prev?.raw && src?.sounds ? src.sounds.wet : src;
+      s.idx=sound?.idx || 0;s.ch=src?.ch || 2;s.k=sound?.float ? 32768 : sound?.scale || 1;
     }
     // 음원이 없는 조각은 소리 내지 않음
-    return segs.filter((s) => s.end > s.start && this.sources.get(s.sid) && !this.sources.get(s.sid).missing);
+    return segs.filter(s=>s.end>s.start && this.sources.has(s.sid) && !this.sources.get(s.sid).missing).flatMap(s=>{
+      if(t.mix.version!=='auto' || !t.mix.keepRegions?.length || s.canonical!==t.home) return [s];
+      const parent=this.sources.get(s.canonical),guide=this.sources.get(parent?.variants?.guide) || parent;
+      return guide && guide.sid!==s.sid ? guideLayers(s,guide,t.mix.keepRegions) : [s];
+    });
   }
 
   updateSegs(t) {
@@ -345,10 +354,12 @@ export class Engine {
     if (monitor) {
       const t = this.tracks.find(t => t.id === monitor.track);
       if (!t) return [];
-      if (monitor.type === 'source') return t.segs.map(s => layer(s.sid, 1, s));
-      if (monitor.type !== 'difference') return [];
-      return t.segs.flatMap(s => s.sid === s.canonical ? [] :
-        [layer(s.canonical, 1, s), layer(s.sid, -1, s)]);
+      const guides=t.segs.filter(s=>!s.overlay).map(s=>layer(this.sources.get(s.canonical)?.variants?.guide || s.canonical,1,s));
+      if(monitor.type==='source') return guides;
+      const active=t.segs.map(s=>layer(s.sid,s.sign ?? 1,s));
+      if(monitor.type==='selected') return active;
+      if(monitor.type==='difference') return [...guides,...active.map(s=>({...s,sign:-s.sign,k:-s.k}))];
+      return [];
     }
     if (mode === 'raw') return [];
     const ref = layer(this.guided.reference, 1);
@@ -376,7 +387,7 @@ export class Engine {
     const partial = this.prev && (this.tracks.some(t => this.prev.off.has(t.id)) || this.prev.isolated);
     bed.segs = (mode === 'apply' && !monitor && (solo || silent || partial)) ? [] : this.bedSegments(mode, monitor);
     const direct = mode === 'ref' || (monitor && monitor.type !== 'wet');
-    bed.direct.gain.value = direct ? 1 : 0;
+    bed.direct.gain.value=direct ? (monitor?.type==='selected' ? monitor.gain || 1 : 1) : 0;
     bed.sum.gain.value = direct ? 0 : 1;
     bed.node.port.postMessage({ type: 'segs', segs: bed.segs });
     this.feed();
@@ -397,6 +408,9 @@ export class Engine {
     const shift = spreadShift(this, this.mm);
     for (const t of this.tracks) {
       const on = monitor ? monitor.type === 'wet' && t.id === monitor.track : P ? !P.off.has(t.id) : !t.muted && (!anySolo || t.solo || t.mix.ref);
+      const cfg=t.mix.fixed?.on && !P?.raw && !raw && !refMode && !monitor ? t.mix.fixed : null;
+      const key=JSON.stringify(cfg);
+      if(key!==t.toneKey) {t.toneKey=key;t.node.port.postMessage({type:'tones',config:cfg});}
       const isRef = t.mix.ref;
       set(t.dryGain.gain,P?.raw && on && !isRef ? 1 : 0);
       set(t.fxc.fader.gain, !P?.raw && on && !isRef ? (raw ? 1 : dbToLin(t.volumeDb)) : 0);
@@ -539,8 +553,10 @@ export class Engine {
 
   // 내보내기 탭: p = { a, b, fi, fo, off } (프레임) 또는 null
   async setPreview(p) {
-    this.prev = p;
-    if (!this.ctx) return;
+    const rawChanged=!!this.prev?.raw!==!!p?.raw;
+    this.prev=p;
+    if(!this.ctx) return;
+    if(rawChanged) for(const t of this.tracks) this.updateSegs(t);
     this.applyAll();
     if (this.playing) await this.seek(this.position);
   }

@@ -1,6 +1,7 @@
+import { measureGuideSum } from './guide-metrics.js';
 // 같은 설정을 실시간 재생과 파일 출력에 사용한다.
 import { slider, segmented, toggle, section } from './ui.js';
-import { server, statusOf, trackSource, canDereverb, setDry, retryVoice, listModels, uploadModel, deleteModel, convertTrack } from './voice.js';
+import { server, statusOf, trackSource, canDereverb, dereverb, setDry, retryVoice, listModels, uploadModel, deleteModel, convertTrack } from './voice.js';
 
 export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed, voice }) {
   const top = document.getElementById('mixTop'), body = document.getElementById('mixBody');
@@ -64,7 +65,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
       const dot = document.createElement('span');
       dot.className = 'dot'; dot.style.background = track.color;
       button.append(dot, track.name);
-      button.onclick = () => { selected = track; render(); };
+      button.onclick = () => { selected=track;E.monitor=null;E.applyAll();render(); };
       chips.append(button);
     }
     const card = document.createElement('div');
@@ -93,7 +94,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
     }));
     card.append(dist);
     // 모노로 합치기: 리드 보컬만. 좌우 한쪽에만 있는 잡음·번짐을 반으로 줄인다
-    if (t.cat === 'vocal' && !t.mix.ref) {
+    if (['vocal','backing'].includes(t.cat) && !t.mix.ref) {
       const mono = document.createElement('div');
       mono.className = 'row';
       const monoLabel = document.createElement('label');
@@ -105,11 +106,70 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
       }));
       card.append(mono);
     }
+    if(E.guided && !E.singleWav) guideRows(t,card);
+    if(E.mm.fixed?.tones?.length || t.mix.fixed) {
+      const chosen=E.mm.fixed?.tones.filter(x=>x.on) || [],actions=el('div','xbtns'),cfg=t.mix.fixed;
+      card.append(el('b','xh','이 트랙의 고정음 보정'));
+      for(const [label,range] of [['트랙 전체에 적용',false],['반복 구간에만 적용',true]]) {
+        const b=el('button',null,label);b.disabled=!chosen.length || (range && !E.loop.on);
+        b.onclick=()=>{pushUndo();t.mix.fixed={on:true,tones:structuredClone(chosen),start:range ? E.loop.start : 0,end:range ? E.loop.end : E.duration};
+          E.mm.fixed.on=false;changed();render();};actions.append(b);
+      }
+      if(cfg) {
+        const b=el('button',null,cfg.on ? '트랙 보정 끄기' : '트랙 보정 켜기');
+        b.onclick=()=>{pushUndo();cfg.on=!cfg.on;changed();render();};actions.append(b);
+        card.append(el('div','note',(cfg.start/44100).toFixed(1)+' ~ '+(cfg.end/44100).toFixed(1)+'초 · '+cfg.tones.length+'개 주파수'));
+      }
+      card.append(actions);
+    }
     voiceRows(t, card);
     const active = chips.querySelector('.on');
     body.append(space, fixedCard(), chips, card, serverCard());
     chips.scrollLeft = active.offsetLeft - chips.offsetLeft - (chips.clientWidth - active.offsetWidth) / 2;
   }
+  function guideRows(t,card) {
+    const part=E.guided.parts.find(p=>p.sid===t.home),parent=E.sources.get(t.home);
+    if(!part || !parent?.variants) return;
+    const modes=[['guide','Suno 원본'],['auto','자동 보정'],['wav','원곡 재분리'],['repair','부분 보정'],['midi','MIDI 보조']].filter(([id])=>id==='guide' || parent.variants[id]);
+    card.append(el('b','xh','스템 버전'),segmented(modes,t.mix.version || 'guide',v=>{
+      pushUndo();t.mix.version=v;E.updateSegs(t);changed();render();
+    }));
+    const auto=E.sources.get(parent.variants.auto),src=trackSource(E,t);
+    if(part.midiStatus) card.append(el('div','note','MIDI · '+part.midiStatus));
+    if(E.guided.reviewMessage) card.append(el('div','note',E.guided.reviewMessage));
+    if(auto?.correlation!=null) card.append(el('div','note','정렬 '+auto.lag+'샘플 · 최저 상관 '+auto.correlation.toFixed(2)));
+    const listening=E.monitor?.track===t.id ? E.monitor.type : 'mix';
+    card.append(segmented([['mix','믹스'],['source','원본 솔로'],['selected','선택본 솔로'],['difference','차분']],listening,type=>{
+      E.mode='apply';E.fixedListen=null;E.monitor=type==='mix' ? null : {track:t.id,type,gain:src?.compareGain || 1};
+      E.applyAll();render();
+    }));
+    const check=el('button',null,'선택한 스템 합과 원곡 비교'),result=el('div','note');
+    check.onclick=async()=>{check.disabled=true;
+      try {const db=await measureGuideSum(E);result.textContent=db==null ? '기준 구간이 무음입니다.' : '원곡 대비 스템 합 차이 '+(db===-Infinity?'−∞':db.toFixed(1))+' dB RMS';}
+      catch(e){result.textContent=e.message;}finally{check.disabled=false;}
+    };
+    card.append(check,result);
+    if(!auto?.regions) return;
+    card.append(el('div','note',auto.regions.length ? '보정 구간 '+auto.regions.length+'곳 · 솔로 비교는 전체 RMS 기준으로 음량을 맞춥니다.' : '표시 기준을 넘는 변경 구간이 없습니다.'));
+    for(const [a,b] of auto.regions) {
+      const row=el('div','row'),play=el('button',null,(a/44100).toFixed(1)+' ~ '+(b/44100).toFixed(1)+'초 듣기');
+      play.onclick=async()=>{
+        const c=t.clips.find(c=>c.sid===t.home && c.src<b && a<c.src+c.len);
+        if(!c) return;
+        const start=c.start+Math.max(0,a-c.src),end=c.start+Math.min(c.len,b-c.src);
+        await E.setLoop(true,start,end);await E.seek(start);if(!E.playing) await E.play();
+      };
+      row.append(play);
+      if(t.mix.version==='auto') {
+        const keep=t.mix.keepRegions || [],kept=keep.some(r=>r[0]===a && r[1]===b);
+        const button=el('button',null,kept?'자동 보정 복원':'이 구간 원본 유지');
+        button.onclick=()=>{pushUndo();t.mix.keepRegions=kept ? keep.filter(r=>r[0]!==a || r[1]!==b) : [...keep,[a,b]];
+          E.updateSegs(t);changed();render();};row.append(button);
+      }
+      card.append(row);
+    }
+  }
+
   // 고정음 제거: 곡 전체에서 늘 같은 높이로 울리는 고정음을 깎는다. 깎인 소리만 따로 듣고, 음마다 남길 수도 있다
   let listOpen = false;
   function fixedCard() {
@@ -119,7 +179,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
     const head = document.createElement('div');
     head.className = 'row';
     const title = document.createElement('b');
-    title.className = 'grow'; title.textContent = '고정음 제거';
+    title.className = 'grow'; title.textContent = '믹스 전체 고정음 제거';
     head.append(title);
     card.append(head);
     const note = (text) => { const n = document.createElement('div'); n.className = 'note'; n.textContent = text; card.append(n); };
@@ -162,7 +222,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
       label.className = 'grow';
       label.textContent = `${Math.round(t.f).toLocaleString()} Hz · ${t.db.toFixed(1)} dB 솟음`;
       const sw = toggle(t.on, (v) => { t.on = v; changed(); render(); }, `${Math.round(t.f)} Hz 제거`);
-      sw.disabled = !F.on;
+      sw.title='트랙에도 적용할 주파수 선택';
       row.append(label, listen(i, '듣기'), sw);
       card.append(row);
     });
@@ -199,8 +259,8 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
       const row = el('div', 'row');
       row.append(el('label', null, '잔향 제거'));
       const s = statusOf(src);
-      if (s?.state === 'done' && src.sounds) {
-        row.append(segmented([['on', '켬'], ['off', '끔']], src.dryOn ? 'on' : 'off', (v) => { setDry(E, src, v === 'on'); changed(); render(); }));
+      if (src?.sounds) {
+        row.append(segmented([['on', '켬'], ['off', '끔']], src.dryOn ? 'on' : 'off', (v) => { setDry(E,src,v==='on');if(t.mix.voiceDry) t.mix.voiceDry.on=src.dryOn;changed(); render(); }));
         card.append(row);
       } else {
         const st = statusLine(src);
@@ -215,9 +275,18 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
         }
         card.append(row);
       }
+      if(src && !src.missing && server.url) {
+        const actions=el('div','xbtns');
+        for(const [label,region] of [['선택 구간 보정',true],['보컬 전체 보정',false]]) {
+          const b=el('button',null,label);b.disabled=s?.state==='run';b.onclick=()=>dereverb(E,t,region,voicePaint);actions.append(b);
+        }
+        card.append(actions,el('div','note','반복 범위 또는 재생 위치부터 최대 10초를 선택 구간으로 사용합니다.'));
+      }
     }
     if (src?.vc) {
       card.append(el('div', 'note', `${src.vc.model} 모델로 바꾼 트랙 · 음 높이 ${src.vc.pitch > 0 ? '+' : ''}${src.vc.pitch}`));
+      if(src.vc.revision) card.append(el('div','note','모델 버전 '+src.vc.revision.slice(0,12)));
+      if(src.vc.timing) card.append(el('div','note','입력 '+src.vc.timing.inputFrames+' / 출력 '+src.vc.timing.outputFrames+'프레임 · 시작 보정 '+src.vc.timing.lag+'샘플'));
       if (src.missing) card.append(statusLine(src));
       return;
     }
@@ -255,7 +324,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
       const say = (m) => { converting.set(t.id, m); msg.textContent = m; };
       try {
         pushUndo();
-        const nt = await convertTrack(E, t, model, pitch, say);
+        const nt = await convertTrack(E,t,model,pitch,say,models.find(m=>m.name===model)?.revision);
         converting.delete(t.id);
         selected = nt;
         voice.addTrack(nt);
