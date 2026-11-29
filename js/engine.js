@@ -195,6 +195,7 @@ export class Engine {
       clips: [], xfade: true, volumeDb: 0, muted: false, solo: false, under: 0,
       segs: [],
     };
+    if (cat === 'vocal') t.mix.mono = true;   // 리드 보컬은 좌우 한쪽에만 있는 잡음·번짐을 없애려고 모노로 시작
     node.port.onmessage = (e) => {
       if (e.data.type === 'tick') { t.under = e.data.under; this.feed(); }
     };

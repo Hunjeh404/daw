@@ -92,6 +92,19 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
       pushUndo(); t.mix.dist = +v; if (+v) E.mm.verb.on = true; changed(); render();
     }));
     card.append(dist);
+    // 모노로 합치기: 리드 보컬만. 좌우 한쪽에만 있는 잡음·번짐을 반으로 줄인다
+    if (t.cat === 'vocal' && !t.mix.ref) {
+      const mono = document.createElement('div');
+      mono.className = 'row';
+      const monoLabel = document.createElement('label');
+      monoLabel.textContent = '모노';
+      const mv = t.mix.mono ? 'on' : 'off';
+      mono.append(monoLabel, segmented([['on','켬'], ['off','끔']], mv, v => {
+        if (v === mv) return;
+        pushUndo(); t.mix.mono = v === 'on'; changed(); render();
+      }));
+      card.append(mono);
+    }
     voiceRows(t, card);
     const active = chips.querySelector('.on');
     body.append(space, fixedCard(), chips, card, serverCard());

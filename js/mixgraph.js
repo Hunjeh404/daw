@@ -6,6 +6,7 @@ import { MAX_TONES } from './fixedtone.js';
 export const trackDefaults = () => ({
   ref: false,
   pan: 0, send: 0, width: 1, flip: false,
+  mono: false,            // 모노로 합치기 (리드 보컬은 트랙을 만들 때 켬)
   dist: 0,                // 거리감: 0 끔 | 1 조금 | 2 멀리
   low: { on: false, hz: 80 },
   eq: { on: false, low: 0, mid: 0, high: 0 },
@@ -144,7 +145,7 @@ export function trackFxParams(m, raw, ref) {
     duck: { on: m.duck.on, depth: m.duck.depth, key: 'kick' },
     lim: m.lim,
     ess: distOf(m).ess,
-    st: { width: m.width ?? 1, flip: !!m.flip, pan: m.pan || 0 },
+    st: { width: m.mono ? 0 : m.width ?? 1, flip: !!m.flip, pan: m.pan || 0 },
   };
 }
 
