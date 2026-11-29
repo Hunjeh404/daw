@@ -116,7 +116,7 @@ try {
   const interrupted = sessionStorage.getItem(stageKey);
   if (interrupted) {
     sessionStorage.removeItem(stageKey);
-    guidedStatus('지난 분리가 중단된 단계 · ' + interrupted + '. 원곡 WAV를 다시 선택하세요.');
+    guidedStatus('지난 분리가 중단된 단계 · ' + interrupted + '. 같은 원곡과 사용한 ZIP을 선택하면 이어서 분리합니다.');
     dialog.showModal();
   }
 } catch {}
@@ -130,34 +130,35 @@ dialog.oncancel = e => {
   if (loading) { e.preventDefault(); demixAbort?.abort(); }
 };
 $('guidedForm').onsubmit = e => {
-  e.preventDefault(); loadGuided($('guidedRef').files[0], $('guidedZip').files[0]);
+  e.preventDefault(); loadGuided($('guidedRef').files[0], $('guidedZip').files[0], [...$('guidedMidi').files]);
 };
 
-async function loadGuided(ref, zip) {
+async function loadGuided(ref,zip,midi=[]) {
+  if(midi.length && !zip) {guidedStatus('악기별 MIDI를 사용하려면 스템 ZIP을 선택하세요.');return;}
   if (loading || busy || !ref) return;
   loading = engine.loading = true;
-  if (!zip) {
+  {
     demixAbort = new AbortController();
     if (!dialog.open) dialog.showModal();
     $('guidedClose').textContent = '분리 취소';
   }
-  for (const input of $('guidedForm').elements) input.disabled = !!zip || input !== $('guidedClose');
+  for (const input of $('guidedForm').elements) input.disabled = input !== $('guidedClose');
   try {
     reportSeparation('원곡 WAV 준비 중');
     await cleared; await engine.init(); engine.stop();
-    if (zip) await importGuided(engine, ref, zip, reportSeparation);
+    if (zip) await importGuided(engine,ref,zip,reportSeparation,demixAbort.signal,midi,false,$('guidedModel').value);
     else {
       const { importDemix } = await import('./demix.js');
-      await importDemix(engine, ref, reportSeparation, demixAbort.signal);
+      await importDemix(engine,ref,reportSeparation,demixAbort.signal,$('guidedModel').value);
     }
     for (const t of engine.tracks) renderTrack(t);
     orderRows(); fitZoom(); afterChange(); renderCompare(); paintRelink();
     loading = engine.loading = false; refreshTabs();
     dialog.close(); $('guidedForm').reset();
     document.querySelector('nav [data-tab="mix"]').click();
-    flash('스템 준비 완료');
+    flash('스템 준비 완료'); runVoice();
   } catch (err) {
-    if (demixAbort?.signal.aborted) { dialog.close(); sub('스템 분리를 취소했습니다.'); return; }
+    if (demixAbort?.signal.aborted) { dialog.close(); sub('분리를 멈췄습니다. 같은 파일로 이어서 분리할 수 있습니다.'); return; }
     let message = err.message;
     if (err.name === 'QuotaExceededError') message = '브라우저 저장공간이 부족합니다. 공간을 확보한 뒤 다시 시도하세요.';
     else if (!zip && /out of memory|bad_alloc|failed to allocate|allocation failed|cannot enlarge memory/i.test(message))
@@ -186,7 +187,7 @@ async function loadFiles(files, relink) {
   if (!files.length || loading || busy) return;
   const ref = files.find(f => /\.wav$/i.test(f.name)), zip = files.find(f => /\.zip$/i.test(f.name));
   if (files.length === 1 && ref && !relink && !engine.tracks.length && !engine.guided) return loadGuided(ref);
-  if (files.length === 2 && !relink && !engine.tracks.length && ref && zip) return loadGuided(ref, zip);
+  if (!relink && !engine.tracks.length && ref && zip && files.every(f=>f===ref || f===zip || /\.midi?$/i.test(f.name))) return loadGuided(ref,zip,files.filter(f=>f!==ref && f!==zip));
   await cleared;
   await engine.init();
   engine.stop();

@@ -1,5 +1,7 @@
 // 정렬된 스테레오 믹스를 스템 가이드로 분배한다. 한 블록의 PCM과 겹침 구간만 메모리에 둔다.
 import { fft } from './stats.js';
+import { readPeaks,saveState,writeFile } from './checkpoint.js';
+import { GuideDecision } from './adaptive-guide.js';
 import { StereoWiener } from './stereo-wiener.js';
 
 const SR = 44100, N = 2048, H = N / 2, BLOCK = 32 * H;
@@ -24,7 +26,7 @@ async function checkAlignment(sources) {
   const frames = sources[0].frames;
   // 수노 스템은 원곡보다 한두 샘플 길게 나오기도 한다. 0.05초 안쪽 차이는 원곡 길이에 맞춰 읽는다(모자란 끝은 무음)
   if (sources.some(s => Math.abs(s.frames - frames) > SR * 0.05)) throw Error('원곡과 스템의 길이가 다릅니다. 같은 버전과 템포의 WAV를 선택하세요.');
-  let checked = 0;
+  const observations=[], radius=Math.min(1024,Math.floor(frames/4));
   for (let region = 0; region < 3; region++) {
     let best = null;
     for (let i = 0; i < 5; i++) {
@@ -45,26 +47,35 @@ async function checkAlignment(sources) {
       if (right > left) channel = 1;
     }
     const sample = (x, ch, i) => x[i * ch + Math.min(channel, ch - 1)];
-    const sum = new Float64Array(N);
-    for (const s of sources.slice(1)) {
-      const x = await readPCM(s, best.a, best.a + N);
-      for (let i = 0; i < N; i++) sum[i] += sample(x, s.ch, i);
+    const sum=new Float64Array(N+2*radius);
+    for(const s of sources.slice(1)) {
+      const x=await readPCM(s,best.a-radius,best.a+N+radius);
+      for(let i=0;i<sum.length;i++) sum[i]+=sample(x,s.ch,i);
     }
-    let peak = 0, zero = 0;
-    for (let lag = -96; lag <= 96; lag++) {
-      let xx = 0, yy = 0, xy = 0;
-      for (let i = 96; i < N-96; i+=2) {
-        const x = sample(best.raw, sources[0].ch, i), y = sum[i+lag];
-        xx += x*x; yy += y*y; xy += x*y;
+    const scores=new Float64Array(2*radius+1);
+    let max=-1;
+    for(let lag=-radius;lag<=radius;lag++) {
+      let xx=0,yy=0,xy=0,sx=0,sy=0,n=0;
+      for(let i=0;i<N;i+=4) {
+        const x=sample(best.raw,sources[0].ch,i),y=sum[radius+i+lag];
+        xx+=x*x; yy+=y*y; xy+=x*y; sx+=x; sy+=y; n++;
       }
-      const corr = xy / Math.sqrt(xx*yy || 1);
-      peak = Math.max(peak,corr);
-      if (!lag) zero = corr;
+      const corr=(xy-sx*sy/n)/Math.sqrt(Math.max(1e-24,(xx-sx*sx/n)*(yy-sy*sy/n)));
+      scores[lag+radius]=corr;max=Math.max(max,corr);
     }
-    if (zero < .45 || zero + .04 < peak) throw Error('원곡과 스템의 파형 정렬을 확인할 수 없습니다. 동일 버전의 원곡과 스템을 선택하세요.');
-    checked++;
+    observations.push({scores,max});
   }
-  if (!checked) throw Error('정렬을 확인할 수 있는 유음 구간이 없습니다.');
+  if(!observations.length) throw Error('정렬을 확인할 수 있는 유음 구간이 없습니다.');
+  const corr=lag=>Math.min(...observations.map(o=>o.scores[lag+radius]));
+  if(observations.every(o=>o.scores[radius]>=.45 && o.scores[radius]>=o.max-.025)) return {lag:0,correlation:corr(0)};
+  let bestLag=0,bestScore=-Infinity;
+  for(let lag=-radius;lag<=radius;lag++) {
+    const score=observations.reduce((v,o)=>v+o.scores[lag+radius],0);
+    if(score>bestScore+1e-7 || (Math.abs(score-bestScore)<1e-7 && Math.abs(lag)<Math.abs(bestLag))) {bestLag=lag;bestScore=score;}
+  }
+  if(observations.some(o=>o.scores[bestLag+radius]<.55 || o.scores[bestLag+radius]<o.max-.035))
+    throw Error('원곡과 스템의 파형 정렬이 구간마다 다릅니다. 버전과 템포를 확인하세요.');
+  return {lag:bestLag,correlation:corr(bestLag)};
 }
 
 function forward(data, ch, offset, channel, z) {
@@ -117,7 +128,7 @@ function repairWeight(partEnergy, mixEnergy, totalEnergy, bins, k) {
   return Math.min(1, (.063 - ratio) / .059) * (1 - 4 * others) * Math.min(1, partEnergy / .0001) * cancellation;
 }
 
-function writeFrame(output, bins, energies, total, denominator, midi, scratch, pos, rhythmShare, spatial) {
+function writeFrame(output, bins, energies, total, denominator, midi, scratch, pos, rhythmShare, spatial, decision) {
   const part = output.j + 1;
   const count = bins.length - 1;
   for (let k = 0; k <= H; k++) {
@@ -147,6 +158,7 @@ function writeFrame(output, bins, energies, total, denominator, midi, scratch, p
       scratch.im[k] = mix.im[k] * mixGain + stem.im[k] * stemGain;
     }
     if (spatial) spatial.addCorrection(output.j, ch, energies[part], total, scratch);
+    if (decision && output.mode==='auto') decision.apply(output.j,ch,bins,energies,midi,scratch);
     // Complete the Hermitian spectrum and conjugate for the inverse FFT.
     for (let k = 0; k <= H; k++) {
       scratch.im[k] = -scratch.im[k];
@@ -165,23 +177,27 @@ function writeFrame(output, bins, energies, total, denominator, midi, scratch, p
 }
 
 function writeChunk(output, raw, channels, start, count) {
+  let delta=0,originalEnergy=0,sampleEnergy=0;
   const data = output.chunk.subarray(0, count * 2);
   for (let i = 0; i < count; i++) {
     const peakIndex = Math.floor((start + i) / H);
     for (let ch = 0; ch < 2; ch++) {
       const sample = data[2*i+ch], original = raw[(i+H)*channels + Math.min(ch, channels-1)];
-      if (output.mode !== 'auto') {
-        output.delta += (sample - original) ** 2;
-        output.originalEnergy += original ** 2;
-      }
+      delta+=(sample-original)**2; originalEnergy+=original**2; sampleEnergy+=sample**2;
       output.peaks[peakIndex] = Math.max(output.peaks[peakIndex], Math.abs(sample));
     }
   }
+  output.delta+=delta; output.originalEnergy+=originalEnergy; output.sampleEnergy+=sampleEnergy;
+  if(delta>Math.max(count*2e-10,.0004*originalEnergy)) appendRegion(output.regions,start,start+count);
   if (output.writer.write(data, { at:start * 8 }) !== data.byteLength) throw Error('분리 음원 저장 공간이 부족합니다.');
 }
 
-async function separate({ root, sources, parts, automatic = false, stereoWiener = automatic }) {
-  await checkAlignment(sources);
+function appendRegion(regions,a,b) {
+  if(regions.at(-1)?.[1]===a) regions.at(-1)[1]=b; else regions.push([a,b]);
+}
+
+async function separate({ root, sources, parts, automatic = false, stereoWiener = automatic, adaptive=false, checkpoint=null }) {
+  const {lag,correlation}=await checkAlignment(sources);
   const frames = sources[0].frames, width = H + 1;
   const bins = sources.map(() => [spectrum(), spectrum()]);
   const energies = sources.map(() => new Float64Array(width));
@@ -193,25 +209,43 @@ async function separate({ root, sources, parts, automatic = false, stereoWiener 
   const rhythmShare = new Float64Array(width);
   const spatial = automatic && stereoWiener && sources[0].ch === 2 && sources.slice(1).some(s => s.ch === 2)
     ? new StereoWiener(sources, width) : null;
-  const modes = automatic ? ['auto'] : parts.some(p => p.notes?.length) ? ['wav','repair','midi'] : ['wav','repair'];
+  const decision=adaptive ? new GuideDecision(width) : null;
+  const aligned=adaptive && (lag || sources.some(s=>s.frames!==frames));
+  const review=checkpoint?.review || [];
+  const modes = adaptive ? ['auto','wav',...(aligned ? ['guide'] : [])] : automatic ? ['auto'] : parts.some(p => p.notes?.length) ? ['wav','repair','midi'] : ['wav','repair'];
+  if(checkpoint && navigator.storage?.estimate) {
+    const {quota,usage}=await navigator.storage.estimate();
+    if(quota && quota-usage<(2*frames-checkpoint.at)*8*parts.length*modes.length) throw Error('분리 결과와 체크포인트를 저장할 여유 공간이 부족합니다.');
+  }
   const outputs = [], created = [];
   try {
     for (let j = 0; j < parts.length; j++) {
       for (const mode of modes) {
-        const id = crypto.randomUUID(), filename = id + '.pcm';
+        const id = checkpoint ? 'part-'+j+'-'+mode : crypto.randomUUID(), filename = id + '.pcm';
         const file = await root.getFileHandle(filename, { create:true });
         created.push(filename);
+        const peaks=new Float32Array(Math.ceil(frames/H));
+        if(checkpoint?.at) await readPeaks(await file.getFile(),checkpoint.at,peaks);
+        const metrics=checkpoint?.metrics?.[outputs.length];
         const writer = await file.createSyncAccessHandle();
         outputs.push({
-          j, mode, id, guided:guided[j], writer, delta:0, originalEnergy:0,
-          peaks:new Float32Array(Math.ceil(frames/H)), overlap:new Float32Array(H*2),
+          j, mode, id, guided:guided[j], writer, delta:0, originalEnergy:0, sampleEnergy:0,regions:[],...metrics,
+          peaks, overlap:new Float32Array(H*2),
           chunk:new Float32Array(BLOCK*2), weight:new Float64Array(width),
         });
       }
     }
-    for (let start = 0; start < frames; start += BLOCK) {
+    const stateArrays=[previous,...(decision ? [decision.blend] : []),...outputs.map(o=>o.overlap)];
+    if(checkpoint?.at && checkpoint.at<frames) {
+      const f=await(await root.getFileHandle('boundary-'+checkpoint.slot)).getFile();
+      const bytes=await f.arrayBuffer();
+      let at=0;
+      for (const arr of stateArrays) {new Uint8Array(arr.buffer).set(new Uint8Array(bytes,at,arr.byteLength));at+=arr.byteLength;}
+    }
+    for (let start=checkpoint?.at || 0;start<frames;start+=BLOCK) {
+      let overlaps=0;
       const count = Math.min(BLOCK, frames-start);
-      const input = await Promise.all(sources.map(s => readPCM(s, start-H, start+BLOCK+H)));
+      const input = await Promise.all(sources.map((s,j) => readPCM(s, start-H+(j?lag:0), start+BLOCK+H+(j?lag:0))));
       for (let pos = start === 0 ? -H : 0; pos < count; pos += H) {
         total.fill(0);
         for (let j = 0; j < sources.length; j++) {
@@ -249,19 +283,35 @@ async function separate({ root, sources, parts, automatic = false, stereoWiener 
           rhythmShare[k] = group > 0 ? group / (group + denominator[k]) : 1;
         }
         spatial?.prepare(bins, energies, total);
+        if(decision?.prepare(bins,energies,total,midi,previous) && pos>=0) overlaps++;
         previous.set(mix);
-        for (const output of outputs) writeFrame(output, bins, energies, total, denominator, midi, scratch, pos, rhythmShare, spatial);
+        for(const out of outputs) {
+          if(out.mode!=='guide') writeFrame(out,bins,energies,total,denominator,midi,scratch,pos,rhythmShare,spatial,decision);
+          else if(pos>=0) {
+            const ch=sources[out.j+1].ch,raw=input[out.j+1];
+            for(let i=pos;i<Math.min(count,pos+H);i++) {out.chunk[2*i]=raw[(i+H)*ch];out.chunk[2*i+1]=raw[(i+H)*ch+ch-1];}
+          }
+        }
       }
       for (const output of outputs) writeChunk(output, input[output.j+1], sources[output.j+1].ch, start, count);
+      if(overlaps>=Math.ceil(count/H*.35)) appendRegion(review,start,start+count);
+      if(checkpoint && ((start/BLOCK+1)%4===0 || start+count===frames)) {
+        for(const o of outputs) o.writer.flush();
+        const slot=1-(checkpoint.slot || 0);
+        if(start+count<frames) await writeFile(root,'boundary-'+slot,new Blob(stateArrays));
+        await saveState(root,{at:start+count,slot,review,metrics:outputs.map(({delta,originalEnergy,sampleEnergy,regions})=>({delta,originalEnergy,sampleEnergy,regions}))});
+        checkpoint.slot=slot;
+      }
       postMessage({ progress:(start+count)/frames });
     }
     for (const out of outputs) { out.writer.flush(); out.writer.close(); out.writer = null; }
-    return outputs.map(({ j, mode, id, peaks, delta, originalEnergy }) => ({
-      j, mode, id, peaks, changeDb:originalEnergy ? 10*Math.log10(delta/originalEnergy) : null,
+    return outputs.map(({ j, mode, id, peaks, delta, originalEnergy,sampleEnergy,regions }) => ({
+      j,mode,id,peaks,lag,correlation,frames,regions,review:j===0 && mode==='auto' ? review : undefined,
+      compareGain:sampleEnergy && originalEnergy ? Math.max(.5,Math.min(2,Math.sqrt(originalEnergy/sampleEnergy))) : 1,changeDb:originalEnergy ? 10*Math.log10(delta/originalEnergy) : null,
     }));
   } catch (err) {
     for (const out of outputs) { try { out.writer?.close(); } catch {} }
-    for (const name of created) await root.removeEntry(name).catch(() => {});
+    if (!checkpoint) for (const name of created) await root.removeEntry(name).catch(() => {});
     throw err;
   }
 }

@@ -1,4 +1,5 @@
 // Four-second model windows. Only one window and its overlap are resident per stem.
+import { readPeaks,readState,saveState,writeFile } from './checkpoint.js';
 import { stftStereo, istftBatch } from './vendor/bs-roformer/stft.js';
 
 import { mobileModel } from './demix-models.js';
@@ -68,30 +69,35 @@ async function predict(ort, session, planar) {
   }
 }
 
-async function demix({ root, ref, ids, model, cpuOnly }) {
-  const light = model === mobileModel;
-  const length = light ? mobileLength : desktopLength, step = length-overlap;
+async function openModel(light,cpuOnly) {
   const runtime = light ? 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.23.2/dist/'
     : 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.0-dev.20251116-b39e144322/dist/';
   const ort = await import(runtime + (light ? 'ort.wasm.min.mjs' : 'ort.all.min.mjs'));
   ort.env.wasm.wasmPaths = runtime;
   ort.env.wasm.numThreads = 1;
-  const adapter = !light && !cpuOnly && await navigator.gpu?.requestAdapter().catch(() => null);
+  const device=!light && !cpuOnly && await navigator.gpu?.requestAdapter().catch(()=>null);
+  const software=device?.isFallbackAdapter || device?.info?.isFallbackAdapter || /swiftshader|llvmpipe|software/i.test(device?.info?.description || '');
+  const adapter=device && !software;
   const create = async providers => {
     const bytes = await modelBytes(light ? mobile : desktop);
     status((light ? '모바일 ' : '') + '6스템 분리 모델 준비 중');
     try {
       return await ort.InferenceSession.create(bytes, {
         executionProviders: providers, graphOptimizationLevel: light ? 'basic' : 'disabled',
-        ...(light ? { enableCpuMemArena: false, enableMemPattern: false } : {}),
+        enableCpuMemArena:false, enableMemPattern:false,
       });
     } catch (err) {
       if (adapter) throw Object.assign(new Error(String(err.message || err)), { retryCPU: true });
       throw err;
     }
   };
-  const session = await create(adapter ? ['webgpu','wasm'] : ['wasm']);
-  const infer = light ? predictMobile : predict;
+  const session=await create(adapter ? ['webgpu','wasm'] : ['wasm']);
+  return {session,ort,adapter,infer:light ? predictMobile : predict};
+}
+
+async function demix({root,ref,ids,model,cpuOnly,checkpoint}) {
+  const light=model===mobileModel,length=light ? mobileLength : desktopLength,step=length-overlap;
+  let session,ort,adapter,infer;
   const files = [], names = [];
   const peaks = ids.map(() => new Float32Array(Math.ceil(ref.frames / 1024)));
   const tails = ids.map(() => new Float32Array(overlap * 2));
@@ -102,7 +108,17 @@ async function demix({ root, ref, ids, model, cpuOnly }) {
       names.push(name);
       files.push(handle);
     }
-    for (let pos = 0; pos < ref.frames; pos += step) {
+    const at=checkpoint?.at || 0;
+    if(at) {
+      for(const [i,f] of files.entries()) await readPeaks(await f.getFile(),at,peaks[i]);
+      if(at===ref.frames) return peaks;
+      const tailFile=await(await root.getFileHandle('tail-'+checkpoint.slot)).getFile();
+      const saved=new Float32Array(await tailFile.arrayBuffer());
+      if(saved.length!==tails.length*overlap*2) throw Error('저장한 경계 구간 길이가 맞지 않습니다.');
+      for(const [i,tail] of tails.entries()) tail.set(saved.subarray(i*tail.length,(i+1)*tail.length));
+    }
+    ({session,ort,adapter,infer}=await openModel(light,cpuOnly));
+    for (let pos=at;pos<ref.frames;pos+=step) {
       const count = Math.min(length, ref.frames - pos);
       const raw = new Float32Array(await ref.file.slice(pos*ref.ch*4, (pos+count)*ref.ch*4).arrayBuffer());
       const planar = new Float32Array(2*length);
@@ -146,13 +162,18 @@ async function demix({ root, ref, ids, model, cpuOnly }) {
           if (writer.write(pcm, { at: pos*8 }) !== pcm.byteLength) throw Error('분리 음원 저장 공간이 부족합니다.');
         } finally { writer.close(); }
       }
+      if(checkpoint) {
+        const slot=(Math.floor(pos/step)+1)%2;
+        if(!last) await writeFile(root,'tail-'+slot,new Blob(tails));
+        await saveState(root,{at:pos+commit,slot});
+      }
       if (last) break;
     }
     return peaks;
   } catch (err) {
-    await Promise.all(names.map(n => root.removeEntry(n).catch(() => {})));
+    if(!checkpoint) await Promise.all(names.map(n => root.removeEntry(n).catch(() => {})));
     throw err;
-  } finally { await session.release(); }
+  } finally { await session?.release(); }
 }
 self.onmessage = async ({ data }) => {
   try { self.postMessage({ peaks: await demix(data) }); }

@@ -1,10 +1,11 @@
+import { withCheckpoint,copyOutput,readState } from './checkpoint.js';
 import { colorFor } from './cats.js';
 import { newClipId } from './engine.js';
 
 import { preferredModel } from './demix-models.js';
 const labels = ['Bass', 'Drums', 'Other', 'Vocals', 'Guitar', 'Piano'];
 
-function run(job, status, signal) {
+export function runModel(job, status, signal) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./demix-worker.js', import.meta.url), { type: 'module' });
@@ -40,14 +41,22 @@ export async function rebuildDemix(E, status, signal) {
   const ref = E.sources.get(reference);
   const ids = parts.map(p => p.sid);
   try {
-    const job = { model: E.guided.separation, root: E.root, ref: { file: ref.file, frames: ref.frames, ch: ref.ch }, ids };
-    let peaks;
-    try { peaks = await run(job, status, signal); }
-    catch (err) {
-      if (!err.retryCPU) throw err;
-      status('GPU 작업을 종료했습니다. CPU로 분리를 다시 시작합니다.');
-      peaks = await run({ ...job, cpuOnly: true }, status, signal);
-    }
+    const peaks=await withCheckpoint([ref.file],['demix-2',E.guided.separation,ref.ch,ref.frames],signal,async(dir,saved)=>{
+      const {quota,usage}=await navigator.storage.estimate();
+      if(quota && quota-usage<(ref.frames*2-saved.at)*8*ids.length) throw Error('6개 스템을 저장할 공간이 부족합니다.');
+      const stable=ids.map((_,i)=>'stem-'+i);
+      const job={model:E.guided.separation,root:dir,ref:{file:ref.file,frames:ref.frames,ch:ref.ch},ids:stable,checkpoint:saved};
+      if(saved.at) status('저장한 '+(saved.at/44100).toFixed(1)+'초부터 재개');
+      let result;
+      try {result=await runModel(job,status,signal);}
+      catch(err) {
+        if(!err.retryCPU) throw err;
+        status('CPU로 저장한 구간부터 재개합니다.');
+        result=await runModel({...job,cpuOnly:true,checkpoint:await readState(dir) || {at:0}},status,signal);
+      }
+      for(const [j,id] of ids.entries()) await copyOutput(dir,stable[j],E.root,id,signal);
+      return result;
+    });
     const files = await Promise.all(ids.map(async id => (await E.root.getFileHandle(id + '.pcm')).getFile()));
     for (const [j,id] of ids.entries()) {
       Object.assign(E.sources.get(id), { fileId: id, file: files[j], peaks: peaks[j], missing: false });
@@ -60,20 +69,17 @@ export async function rebuildDemix(E, status, signal) {
   }
 }
 
-export async function importDemix(E, file, status, signal) {
+export async function importDemix(E, file, status, signal, model) {
   if (E.guided || E.tracks.length) throw Error('새 프로젝트에서 원곡을 불러오세요.');
   status('원곡 WAV 읽는 중');
   const ref = await E.addSource(file.name.replace(/\.wav$/i, '').normalize('NFC'), file, { float: true }, signal);
   try {
-    const { quota, usage } = await navigator.storage.estimate();
-    if (quota && quota - usage < ref.frames * 8 * labels.length)
-      throw Error('6개 스템을 저장할 공간이 부족합니다.');
     const parts = labels.map(label => {
       const sid = crypto.randomUUID();
       E.addMissingSource({ sid, name: label, frames: ref.frames, ch: 2, scale: 1, float: true });
       return { sid, label, trackId: crypto.randomUUID() };
     });
-    E.guided = { reference: ref.sid, parts, automatic: true, separation: preferredModel(navigator) };
+    E.guided = { reference: ref.sid, parts, automatic: true, separation: preferredModel(navigator,model) };
     await rebuildDemix(E, status, signal);
     for (const p of parts) {
       const t = E.makeTrack(p.label, { id: p.trackId, color: colorFor(p.label) });

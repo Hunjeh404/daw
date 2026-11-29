@@ -1,4 +1,6 @@
 // 원곡과 가이드 스템은 항상 보존하고, 다시 만들 수 있는 분리 파일만 별도 보관한다.
+import { withCheckpoint,copyOutput } from './checkpoint.js';
+import { preferredModel } from './demix-models.js';
 import { listZip, readEntry, readEntryBlob } from './zip.js';
 import { parseMidi } from './midi.js';
 import { category, colorFor } from './cats.js';
@@ -7,24 +9,28 @@ import { newClipId } from './engine.js';
 const stemName = name => name.split('/').pop().replace(/\.(wav|midi?)$/i, '').normalize('NFC');
 const shortName = name => name.match(/\(([^()]*)\)$/)?.[1] || name;
 
-function runWorker(job, status) {
+function runWorker(job, status, signal) {
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./guided-worker.js', import.meta.url), { type: 'module' });
-    worker.onerror = e => { worker.terminate(); reject(Error(e.message || '분리 워커가 중단되었습니다.')); };
+    const stop=()=>{worker.terminate();signal?.removeEventListener('abort',cancel);};
+    const cancel=()=>{stop();reject(signal.reason);};
+    signal?.addEventListener('abort',cancel,{once:true});
+    worker.onerror = e => { stop(); reject(Error(e.message || '분리 워커가 중단되었습니다.')); };
     worker.onmessage = ({ data }) => {
       if ('progress' in data) return status('원곡 재분리 ' + Math.round(data.progress * 100) + '%');
-      worker.terminate();
+      stop();
       if (data.error) reject(Error(data.error)); else resolve(data.outputs);
     };
     worker.postMessage(job);
   });
 }
 
-export async function rebuildGuided(E, status) {
+export async function rebuildGuided(E, status, signal) {
   if (!E.guidedPending || E.missingSources.length) return;
   if (E.singleWav) {
     const { rebuildDemix } = await import('./demix.js');
-    return rebuildDemix(E, status);
+    return rebuildDemix(E, status, signal);
   }
   const sources = E.guidedIds.map(sid => {
     const { file, frames, ch, scale, float } = E.sources.get(sid);
@@ -32,8 +38,24 @@ export async function rebuildGuided(E, status) {
   });
   status('원곡과 스템의 길이·파형 정렬 확인 중');
   const { parts } = E.guided;
-  const outputs = await runWorker({ root: E.root, sources, parts, automatic: !!E.guided.automatic,
-    stereoWiener: E.guided.separation === 'stereo-wiener-v1' }, status);
+  const adaptive=E.guided.separation==='adaptive-guide-v2';
+  const job={sources,parts,automatic:!!E.guided.automatic,adaptive,stereoWiener:adaptive || E.guided.separation==='stereo-wiener-v1'};
+  const recipe=['guide-4',job.automatic,job.stereoWiener,adaptive,E.guided.reviewModel,sources.map(s=>[s.ch,s.frames,s.scale,s.float]),parts.map(p=>[p.kind,p.notes])];
+  const outputs=await withCheckpoint(sources.map(s=>s.file),recipe,signal,async(dir,checkpoint)=>{
+    if(checkpoint.at) status('저장한 '+(checkpoint.at/44100).toFixed(1)+'초부터 재개');
+    const result=await runWorker({...job,root:dir,checkpoint},status,signal);
+    const created=[];
+    try {
+      for(const out of result) {
+        const sid=crypto.randomUUID();created.push(sid);
+        await copyOutput(dir,out.id,E.root,sid,signal);out.id=sid;
+      }
+      return result;
+    } catch(err) {
+      for(const id of created) await E.root.removeEntry(id+'.pcm').catch(()=>{});
+      throw err;
+    }
+  });
   const staged = [];
   try {
     for (const out of outputs) {
@@ -41,8 +63,8 @@ export async function rebuildGuided(E, status) {
       const handle = await E.root.getFileHandle(out.id + '.pcm');
       staged.push({ parent, mode: out.mode, source: {
         sid: out.id, fileId: out.id, file: await handle.getFile(), idx: E.nextIdx++,
-        name: parent.name, frames: parent.frames, ch: 2, scale: 1, float: true,
-        peaks: out.peaks, changeDb: out.changeDb, derived: true,
+        name: parent.name, frames: out.frames, ch: 2, scale: 1, float: true,
+        peaks: out.peaks, changeDb:out.changeDb,compareGain:out.compareGain,regions:out.regions,lag:out.lag,correlation:out.correlation, derived: true,
       } });
     }
   } catch (err) {
@@ -57,7 +79,7 @@ export async function rebuildGuided(E, status) {
   E.applyAll();
 }
 
-export async function importGuided(E, reference, zip, status) {
+export async function importGuided(E, reference, zip, status, signal, extraMidi=[], review=false, model) {
   if (E.tracks.length || E.guided) throw Error('프로젝트 메뉴에서 새 프로젝트를 연 뒤 불러오세요.');
   const entries = (await listZip(zip)).filter(e => !/(^|\/)(__MACOSX\/|\._)/.test(e.name));
   const wavs = entries.filter(e => /\.wav$/i.test(e.name));
@@ -65,14 +87,28 @@ export async function importGuided(E, reference, zip, status) {
   const names = wavs.map(e => stemName(e.name));
   if (new Set([...names, stemName(reference.name)]).size !== names.length+1)
     throw Error('파일 이름이 겹칩니다. 원곡과 각 스템의 이름을 구분하세요.');
-  const mids = new Map(entries.filter(e => /\.midi?$/i.test(e.name)).map(e => [stemName(e.name), e]));
+  const fromZip=(file,entries)=>entries.filter(e=>/\.midi?$/i.test(e.name) && !/(^|\/)(__MACOSX\/|\._)/.test(e.name))
+    .map(e=>({name:e.name,read:()=>readEntry(file,e)}));
+  const extras=[];
+  for(const file of extraMidi) {
+    if(/\.zip$/i.test(file.name)) extras.push(...fromZip(file,await listZip(file)));
+    else extras.push({name:file.name,read:()=>file.arrayBuffer()});
+  }
+  const mids=[...extras,...fromZip(zip,entries).filter(m=>!extras.some(e=>stemName(e.name)===stemName(m.name)))];
+  const key=name=>shortName(stemName(name)).toLowerCase().replace(/^\s*\d+[\s_.-]*/,'').replace(/[^\p{L}\p{N}]/gu,'');
+  const matches=names.map(n=>{
+    const exact=mids.filter(m=>key(m.name)===key(n));
+    if(exact.length) return exact;
+    const kind=category(shortName(n));
+    return names.filter(x=>category(shortName(x))===kind).length===1 ? mids.filter(m=>category(shortName(stemName(m.name)))===kind) : [];
+  });
   const created = [], parts = [];
   let stage = false;
   try {
     status('원곡 WAV 읽는 중');
-    const ref = await E.addSource(stemName(reference.name), reference, { float: true });
+    const ref = await E.addSource(stemName(reference.name), reference, { float: true },signal);
     created.push(ref);
-    const required = ref.frames * 8 * wavs.length * 2;
+    const required = ref.frames * 8 * wavs.length;
     const quota = await navigator.storage.estimate();
     if (quota.quota && quota.quota - quota.usage < required) {
       throw Error('이 곡을 처리하려면 브라우저 저장공간 약 ' + ((required + ref.file.size)/1e9).toFixed(1) + ' GB가 필요합니다. 공간을 확보하거나 더 짧은 구간을 선택하세요.');
@@ -80,29 +116,32 @@ export async function importGuided(E, reference, zip, status) {
     for (const [j, entry] of wavs.entries()) {
       const name = names[j], label = shortName(name), cat = category(label);
       status('가이드 스템 ' + (j+1) + '/' + wavs.length + ' · ' + label);
-      const s = await E.addSource(name, await readEntryBlob(zip, entry), { float: true });
+      const s = await E.addSource(name, await readEntryBlob(zip, entry), { float: true },signal);
       created.push(s);
       const part = { sid: s.sid, trackId: crypto.randomUUID(), version: 'auto', label };
-      if (mids.has(name) && ['bass','drums','perc'].includes(cat)) {
+      const eligible=['bass','drums','perc'].includes(cat), candidates=matches[j];
+      part.midiStatus=!eligible ? '보조 대상 아님' : !candidates.length ? '매칭 없음' : '중복 후보 · 제외';
+      if(eligible && candidates.length===1 && matches.filter(m=>m.includes(candidates[0])).length===1) {
         try {
-          const midi = parseMidi(new Uint8Array(await readEntry(zip, mids.get(name))));
+          const midi = parseMidi(new Uint8Array(await candidates[0].read()));
           const duration = ref.frames / E.ctx.sampleRate;
           part.notes = midi.notes.filter(n => n.t >= 0 && n.t < duration && n.end > n.t)
             .map(({ t, end, note }) => ({ t, end, note }));
-          part.kind = cat;
+          part.kind=cat;
+          part.midiStatus=stemName(candidates[0].name)+' · 유효 노트 '+part.notes.length+'개';
         } catch {
-          // MIDI는 선택 입력이다. 읽을 수 없는 파트도 WAV를 기반으로 분리한다.
+          part.midiStatus='MIDI 해석 실패';
         }
       }
       parts.push(part);
     }
-    E.guided = { reference: ref.sid, parts, automatic: true, separation: 'stereo-wiener-v1' }; stage = true;
-    await rebuildGuided(E, status);
+    E.guided = { reference: ref.sid, parts, automatic: true, separation:'adaptive-guide-v2',reviewModel:review ? preferredModel(navigator,model) : null }; stage = true;
+    await rebuildGuided(E, status, signal);
     for (const p of parts) {
       const s = E.sources.get(p.sid);
       const t = E.makeTrack(p.label, { id: p.trackId, color: colorFor(p.label) });
       t.mix.version = p.version; t.home = p.sid;
-      t.clips = [{ id: newClipId(), sid: p.sid, start: 0, src: 0, len: s.frames, fi: 0, fo: 0 }];
+      t.clips = [{ id: newClipId(), sid: p.sid, start: 0, src: 0, len: ref.frames, fi: 0, fo: 0 }];
       E.updateSegs(t);
     }
     E.mm.low.on = E.mm.space.on = E.mm.lim.on = false;
