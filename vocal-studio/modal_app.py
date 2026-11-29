@@ -65,6 +65,15 @@ def _set_job(job_id: str, status: str, progress: int, message: str, extra: dict[
     job_store[job_id] = data
 
 
+@app.function(gpu="L4", volumes={"/data": vol}, timeout=1200)
+def smoke_model(model: str):
+    from pipeline.smoke import verify_model
+    from pipeline.voice_engine import MultiVoiceEngine
+
+    vol.reload()
+    return verify_model(MultiVoiceEngine(models_dir=str(MODELS_DIR)), model)
+
+
 @app.function(gpu="L4", volumes={"/data": vol}, timeout=900)
 def worker_dereverb(job_id: str, in_wav: str):
     import shutil

@@ -146,7 +146,7 @@ async function loadGuided(ref,zip,midi=[]) {
   try {
     reportSeparation('원곡 WAV 준비 중');
     await cleared; await engine.init(); engine.stop();
-    if (zip) await importGuided(engine,ref,zip,reportSeparation,demixAbort.signal,midi,false,$('guidedModel').value);
+    if (zip) await importGuided(engine,ref,zip,reportSeparation,demixAbort.signal,midi,$('guidedReview').checked,$('guidedModel').value);
     else {
       const { importDemix } = await import('./demix.js');
       await importDemix(engine,ref,reportSeparation,demixAbort.signal,$('guidedModel').value);

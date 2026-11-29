@@ -23,3 +23,6 @@ cd vocal-studio
 bash deploy.sh
 ```
 안내에 따라 Modal 로그인과 PIN을 설정하면 끝에 https://...modal.run 주소가 나옵니다. 그 주소와 PIN을 DAW 믹싱 탭의 목소리 서버 칸에 넣습니다.
+
+
+Applio는 고정한 리비전과 전용 Python 환경을 사용합니다. 등록한 모델로 배포 전에 인덱스 유무 두 경로를 시험하려면 `DAW_SMOKE_MODEL=등록한모델명 bash deploy.sh`를 실행하세요. 3초 WAV를 두 번 변환해 길이와 유효 샘플을 검사하며 Modal GPU 실행 시간이 발생합니다. 변환한 테이크는 같은 브라우저에서 프로젝트를 다시 열 때 복원됩니다. 다른 기기로 옮길 때는 채택한 변환 트랙을 재편집용 WAV로 함께 내보내세요.

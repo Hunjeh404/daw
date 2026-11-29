@@ -1,3 +1,4 @@
+import { publishReviewed } from './guide-review.js';
 // 원곡과 가이드 스템은 항상 보존하고, 다시 만들 수 있는 분리 파일만 별도 보관한다.
 import { withCheckpoint,copyOutput } from './checkpoint.js';
 import { preferredModel } from './demix-models.js';
@@ -44,11 +45,33 @@ export async function rebuildGuided(E, status, signal) {
   const outputs=await withCheckpoint(sources.map(s=>s.file),recipe,signal,async(dir,checkpoint)=>{
     if(checkpoint.at) status('저장한 '+(checkpoint.at/44100).toFixed(1)+'초부터 재개');
     const result=await runWorker({...job,root:dir,checkpoint},status,signal);
-    const created=[];
+    let ranges=[];
+    if(E.guided.reviewModel && adaptive){
+      const families={bass:0,drums:1,perc:1,vocal:3,backing:3,guitar:4};
+      const mapping=parts.map(p=>families[category(p.label)] ?? (/piano|피아노/i.test(p.label)?5:null));
+      const candidates=parts.map((_,j)=>({auto:result.find(o=>o.j===j && o.mode==='auto').id,wav:result.find(o=>o.j===j && o.mode==='wav').id,
+        stem:mapping.filter(id=>id===mapping[j]).length===1 ? mapping[j] : null}));
+      const spans=result.find(o=>o.review)?.review || [];
+      E.guided.reviewMessage='교차 확인 대상 구간 없음';
+      if(spans.length && candidates.filter(c=>c.stem!=null).length>=2) {
+        const {runModel}=await import('./demix.js');
+        const inspect={kind:'review',root:dir,ref:sources[0],model:E.guided.reviewModel,candidates,spans};
+        try {
+          let checked;
+          try {checked=await runModel(inspect,status,signal);}
+          catch(err){if(!err.retryCPU) throw err;checked=await runModel({...inspect,cpuOnly:true},status,signal);}
+          ranges=checked.ranges;
+          E.guided.reviewMessage='AI가 '+checked.next+'개 구간 비교 · '+ranges.length+'개 구간 재분리본 채택';
+        } catch(err){signal?.throwIfAborted();E.guided.reviewMessage='AI 확인 생략 · '+err.message+' · 가이드 보정본 사용';}
+      }
+    }
+    const stable=result.map(o=>({...o})),created=[];
     try {
       for(const out of result) {
         const sid=crypto.randomUUID();created.push(sid);
-        await copyOutput(dir,out.id,E.root,sid,signal);out.id=sid;
+        if(out.mode==='auto' && ranges.length) await publishReviewed(dir,out,stable.find(v=>v.j===out.j && v.mode==='wav'),E.root,sid,ranges,sources[out.j+1],signal);
+        else await copyOutput(dir,out.id,E.root,sid,signal);
+        out.id=sid;
       }
       return result;
     } catch(err) {

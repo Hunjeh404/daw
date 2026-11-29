@@ -1,3 +1,4 @@
+import { scoreEstimate,preferAlternative,windowsFor } from './guide-review.js';
 // Four-second model windows. Only one window and its overlap are resident per stem.
 import { readPeaks,readState,saveState,writeFile } from './checkpoint.js';
 import { stftStereo, istftBatch } from './vendor/bs-roformer/stft.js';
@@ -175,7 +176,36 @@ async function demix({root,ref,ids,model,cpuOnly,checkpoint}) {
     throw err;
   } finally { await session?.release(); }
 }
+async function reviewGuides({root,ref,model,cpuOnly,candidates,spans}) {
+  const light=model===mobileModel,length=light ? mobileLength : desktopLength;
+  const windows=windowsFor(spans,ref.frames,length),state=await readState(root,'review') || {next:0,ranges:[]};
+  if(state.next>=windows.length) return state;
+  const {session,ort,infer,adapter}=await openModel(light,cpuOnly);
+  try {
+    const pairs=await Promise.all(candidates.map(c=>Promise.all([c.auto,c.wav].map(async id=>(await root.getFileHandle(id+'.pcm')).getFile()))));
+    for(let i=state.next;i<windows.length;i++) {
+      const {a,b,start}=windows[i],count=Math.min(length,ref.frames-start);
+      const raw=new Float32Array(await ref.file.slice(start*ref.ch*4,(start+count)*ref.ch*4).arrayBuffer()),planar=new Float32Array(2*length);
+      for(let t=0;t<count;t++){planar[t]=raw[t*ref.ch];planar[t+length]=raw[(t+1)*ref.ch-1];}
+      status('겹치는 구간 AI 교차 확인 · '+(i+1)+'/'+windows.length);
+      let estimate;
+      try {estimate=await infer(ort,session,planar);}
+      catch(err){throw Object.assign(new Error(String(err?.message || err)),{retryCPU:!!adapter});}
+      const scores=[];
+      for(const [j,pair] of pairs.entries()) {
+        const [base,other]=await Promise.all(pair.map(async f=>new Float32Array(await f.slice(a*8,b*8).arrayBuffer())));
+        scores.push(scoreEstimate(base,other,estimate,length,candidates[j].stem,a-start));
+      }
+      if(preferAlternative(scores)) {
+        if(state.ranges.at(-1)?.[1]===a) state.ranges.at(-1)[1]=b; else state.ranges.push([a,b]);
+      }
+      state.next=i+1;await saveState(root,state,'review');
+    }
+    return state;
+  } finally {await session.release();}
+}
+
 self.onmessage = async ({ data }) => {
-  try { self.postMessage({ peaks: await demix(data) }); }
+  try { self.postMessage({ peaks: await (data.kind==='review' ? reviewGuides(data) : demix(data)) }); }
   catch (err) { self.postMessage({ error: String(err?.message || err), name: err.name, retryCPU: !!err.retryCPU }); }
 };

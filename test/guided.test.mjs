@@ -15,7 +15,7 @@ const mix = a.map((x,i) => x + b[i]);
 const guides = [a.map((x,i) => x+extra[i]+cancel[i]), b.map((x,i) => x-cancel[i])];
 const source = samples => ({ file:new Blob([samples]), frames:samples.length/2, ch:2, float:true, scale:1 });
 
-async function run(sources, parts, automatic = false, stereoWiener = automatic) {
+async function run(sources, parts, automatic = false, stereoWiener = automatic,adaptive=false) {
   const files = new Map();
   // Same worker entry and byte offsets as OPFS, with in-memory file handles for the test.
   const root = {
@@ -33,7 +33,7 @@ async function run(sources, parts, automatic = false, stereoWiener = automatic) 
   globalThis.self = {};
   globalThis.postMessage = msg => { if (!('progress' in msg)) result = msg; };
   await import('../js/guided-worker.js?test='+Math.random());
-  await self.onmessage({ data:{ root, sources:sources.map(source), parts, automatic, stereoWiener } });
+  await self.onmessage({ data:{ root, sources:sources.map(source), parts, automatic, stereoWiener,adaptive } });
   if (result.error) throw Error(result.error);
   return result.outputs.map(o => ({ ...o, data:files.get(o.id+'.pcm') }));
 }
@@ -141,4 +141,40 @@ test('coincident centered sources retain scalar estimates, including silent guid
   for (const [j, out] of stereo.entries()) {
     for (let i = 0; i < out.data.length; i++) assert.ok(Math.abs(out.data[i] - scalar[j].data[i]) < 1e-6);
   }
+});
+
+test('adaptive guides retain cancellation and remove only the isolated whistle', async () => {
+  const out=(await run([mix,...guides],[{},{}],true,true,true)).filter(v=>v.mode==='auto');
+  assert.ok(amplitude(out[0].data,7300)<.002);
+  assert.ok(amplitude(out[0].data,6200)>.08);
+  assert.ok(out[0].regions.length);
+  const clean=[a.map((x,i)=>x+cancel[i]),b.map((x,i)=>x-cancel[i])];
+  for(const s of (await run([mix,...clean],[{},{}],true,true,true)).filter(v=>v.mode==='auto')) {
+    assert.deepEqual(s.regions,[]);
+    assert.ok(s.changeDb < -100);
+  }
+  for(let i=0;i<mix.length;i+=9) assert.ok(Math.abs(out[0].data[i]+out[1].data[i]-mix[i])<1e-6);
+});
+
+test('a single bass MIDI can affect a shared residual while retaining the mixture', async () => {
+  const a=signal(t=>.16*tone(110,t)),b=signal(t=>.09*tone(110,t)+.08*tone(285,t));
+  const ref=a.map((x,i)=>1.4*x+b[i]);
+  const hinted=(await run([ref,a,b],[{kind:'bass',notes:[{t:0,end:2,note:45}]},{}],true,true,true)).filter(v=>v.mode==='auto');
+  const noHint=(await run([ref,a,b],[{},{}],true,true,true)).filter(v=>v.mode==='auto');
+  assert.ok(amplitude(hinted[0].data,110)>amplitude(noHint[0].data,110)+.0005);
+  for(let i=0;i<ref.length;i+=31) assert.ok(Math.abs(hinted[0].data[i]+hinted[1].data[i]-ref[i])<1e-6);
+});
+
+test('constant offsets align on the reference grid, and changing offsets are rejected', async () => {
+  let seed=7;
+  const n=signal(()=>{seed=(1664525*seed+1013904223)>>>0;return .25*(seed/2**32-.5);});
+  const ref=n.map((x,i)=>x+b[i]);
+  for(const lag of [44,-44,441,-441,-1,1]) {
+    const offset=(v,extra)=>Float32Array.from({length:v.length+2*extra},(_,i)=>v[i-lag*2] || 0);
+    const out=await run([ref,offset(n,441),offset(b,-1)],[{},{}],true,true,true);
+    for(const v of out){assert.equal(v.lag,lag);assert.equal(v.frames,frames);assert.equal(v.peaks.length,Math.ceil(frames/1024));}
+    assert.equal(out.filter(v=>v.mode==='guide').length,2);
+  }
+  const drift=n.map((_,i)=>n[i-(i<n.length/2?2:88)] || 0);
+  await assert.rejects(run([n,drift,new Float32Array(n.length)],[{},{}],true,true,true),/정렬/);
 });
