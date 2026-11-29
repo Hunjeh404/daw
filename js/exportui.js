@@ -1,7 +1,7 @@
 // 내보내기 탭: 출력 범위 → 파일 형식 → 곡 정보, 아래 "파일 만들기" 고정
 import { segmented, toggle, slider } from './ui.js';
 import { srtText, prepareArt } from './filewrite.js';
-import { exportAudio } from './export.js';
+import { exportAudio, includedTracks } from './export.js';
 import { PEAK } from './engine.js';
 import { dbToLin } from './dsp.js';
 import { beatEnv, gridAt, tailFor } from './beat.js';
@@ -12,7 +12,7 @@ const mb = (n) => (n / 1048576).toFixed(1) + 'MB';
 
 export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
   const body = $('expBody'), foot = $('expFoot');
-  const st = E.exp = { scope: 'mix', fmt: 'wav', bits: 24, off: new Set(), listOpen: false, a: 0, b: null, fi: 0, fo: 0, tail: 1, tailAuto: true };
+  const st = E.exp = { scope: 'mix', fmt: 'wav', bits: 24, off: new Set(), stemOff:new Set(), listOpen: false, a: 0, b: null, fi: 0, fo: 0, tail: 1, tailAuto: true };
   const SR = 44100;
   const tsec = (v) => (Math.abs(v * 10 - Math.round(v * 10)) < 1e-6 ? v.toFixed(1) : v.toFixed(2));
   const tfmt = (sec) => { const m = Math.floor(sec / 60), r = sec - m * 60; return `${m}:${r.toFixed(1).padStart(4, '0')}`; };
@@ -23,7 +23,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
   let zv = null;               // 파형 보기 범위 { v0, v1 } (초) — 두 손가락으로 확대·축소
 
   const live = () => E.tracks.filter((t) => !t.mix.ref);
-  const included = () => live().filter((t) => !st.off.has(t.id));
+  const included = () => includedTracks(E.tracks,st);
 
   // 박자 (포함 트랙·클립이 바뀔 때만 다시 계산)
   // 끝 지점마다 한 번 계산해 두고, 계산 중이면 끝난 뒤 화면을 고친다
@@ -44,7 +44,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
     return gVal;          // undefined = 계산 중
   }
   function autoTail() {
-    if (!st.tailAuto) return;
+    if (!st.tailAuto || st.scope==='raw') return;
     const g = grid();
     if (g === undefined) return;
     const wet = E.mm.verb.on && included().some(t => sendAmt(t.mix) > 0);
@@ -69,7 +69,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
 
     // 출력 범위
     const c1 = card('출력 범위');
-    c1.appendChild(segmented([['mix', '완성곡 한 파일'], ['stems', '스템별 ZIP']], st.scope, (v) => { st.scope = v; render(); }));
+    c1.appendChild(segmented([['mix', '완성곡 한 파일'], ['raw','재편집용 스템 ZIP'], ['stems','트랙 효과 포함 ZIP']], st.scope, (v) => { st.scope = v; render(); }));
     const inc = included();
     const pick = document.createElement('button');
     pick.className = 'xrow';
@@ -83,7 +83,9 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
         r.innerHTML = `<span class="dot"></span><span class="grow"></span>`;
         r.firstChild.style.background = t.color;
         r.children[1].textContent = t.name + (t.muted ? ' (음소거 중)' : '');
-        r.appendChild(toggle(!st.off.has(t.id), (v) => { if (v) st.off.delete(t.id); else st.off.add(t.id); render(); }, t.name));
+        const off=st.scope==='mix' ? st.off : st.stemOff;
+        if (st.scope==='mix' && (t.muted || (live().some(x=>x.solo) && !t.solo))) r.append('믹서에서 제외됨');
+        else r.appendChild(toggle(!off.has(t.id),v=>{if(v) off.delete(t.id); else off.add(t.id); render();},t.name));
         c1.appendChild(r);
       }
     }
@@ -92,6 +94,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
       ? '전체 선택 시 원곡에 트랙 편집과 효과로 생긴 차이를 더합니다.'
       : '일부 트랙만 선택했거나 클립 배치가 다르면 해당 스템과 그 효과를 합칩니다.');
     if (st.scope === 'mix') note(c1, '자동 마스터링 · 목표 −14 LUFS, 트루피크 상한 −1 dBTP');
+    if (st.scope==='raw') note(c1,'선택한 스템 버전과 클립 편집을 32비트 float WAV로 저장합니다. 음량·모노·고정음·잔향 보정·마스터링·끝 여백은 적용하지 않습니다.');
     if (st.scope === 'stems') note(c1, '트랙마다 트랙 믹싱 설정과 그 트랙의 리버브까지 넣고, 마스터는 입력 음량만 적용합니다. 0dB를 넘으면 모든 트랙을 같은 만큼 낮춥니다. 파일들은 zip 하나로 묶습니다.');
 
     // 구간: 앞뒤 자르기와 전체 페이드
@@ -105,12 +108,13 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
     let tailRow = null;
     const paintSum = () => {
       autoTail();
+      if(st.scope==='raw'){sum.textContent=tfmt(st.a)+' ~ '+tfmt(st.b)+' · 32-bit float WAV';return;}
       sum.textContent = `${tfmt(st.a)} ~ ${tfmt(st.b)} (길이 ${tfmt(st.b - st.a)}) + 끝 여백 ${tsec(st.tail)}초 = ${tfmt(st.b - st.a + st.tail)}`;
       if (tailRow) { tailRow.querySelector('input').value = st.tail; tailRow.querySelector('.val').textContent = tsec(st.tail) + ' 초'; }
     };
     paintSum();
     cR.appendChild(sum);
-    cR.appendChild(waveBox(Math.max(dur, st.b + st.tail), paintSum, dur));
+    cR.appendChild(waveBox(st.scope==='raw' ? dur : Math.max(dur, st.b + st.tail), paintSum, dur));
     const timeSlider = (label, key, lo) => slider({ label, min: 0, max: dur.toFixed(1), step: 0.1, noUndo: true, get: () => st[key], show: tfmt, edit: (v) => v.toFixed(1),
       set: (v) => { st[key] = key === 'a' ? Math.min(v, st.b - 1) : Math.max(v, st.a + 1); paintSum(); wave?.draw(); syncPrev(); } });
     cR.append(timeSlider('시작', 'a'), timeSlider('끝', 'b'));
@@ -121,6 +125,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
     mk('재생 위치를 끝으로', () => { st.b = Math.max(E.position / SR, st.a + 1); });
     mk('처음~끝 전체', () => { st.a = 0; st.b = dur; });
     cR.appendChild(btns);
+    if (st.scope==='raw') {onGrid=null; paintFoot(); syncPrev(); body.scrollTop=y;return;}
     cR.append(
       slider({ label: '페이드 인', min: 0, max: 10, step: 0.1, unit: '초', noUndo: true, get: () => st.fi, show: (v) => v.toFixed(1), set: (v) => { st.fi = v; wave?.draw(); syncPrev(); } }),
       slider({ label: '페이드 아웃', min: 0, max: 20, step: 0.1, unit: '초', noUndo: true, get: () => st.fo, show: (v) => v.toFixed(1), set: (v) => { st.fo = v; wave?.draw(); syncPrev(); } }),
@@ -218,7 +223,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
     clearTimeout(prevT);
     prevT = setTimeout(() => {
       const on = active && E.tracks.length && !E.loading && st.b != null;
-      E.setPreview(on ? { isolated: st.scope === 'stems', a: Math.round(st.a * SR), b: Math.round(st.b * SR), end: Math.round((st.b + st.tail) * SR), fi: Math.round(st.fi * SR), fo: Math.round(st.fo * SR), off: new Set(st.off) } : null);
+      E.setPreview(on ? { raw:st.scope==='raw', isolated:st.scope!=='mix', a: Math.round(st.a * SR), b: Math.round(st.b * SR), end: Math.round((st.b + (st.scope==='raw' ? 0 : st.tail)) * SR), fi:st.scope==='raw'?0:Math.round(st.fi*SR), fo:st.scope==='raw'?0:Math.round(st.fo*SR), off:new Set(live().filter(t=>!included().includes(t)).map(t=>t.id)) } : null);
     }, 120);
   }
   function setActive(v) {
@@ -297,7 +302,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
         if (k > 0) { g.fillStyle = '#e9a23b'; const yy = Math.max(0.5, y * k); g.fillRect(x, mid - yy, 1, yy * 2); }
       }
       // 끝 여백 자리
-      if (st.tail > 0) {
+      if (st.scope!=='raw' && st.tail > 0) {
         const x0 = fx(st.b), x1 = fx(st.b + st.tail);
         g.fillStyle = 'rgba(24,26,31,.82)'; g.fillRect(x0, 0, x1 - x0, H);
         g.strokeStyle = 'rgba(233,162,59,.55)'; g.setLineDash([4, 4]); g.lineWidth = 1;
@@ -417,7 +422,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
     foot.innerHTML = '';
     const s = document.createElement('span');
     s.className = 'xsum';
-    s.textContent = st.fmt === 'wav' ? `WAV · ${st.bits}-bit · 44.1 kHz` : 'MP3 · 320 kbps · 44.1 kHz';
+    s.textContent = st.scope==='raw' ? 'WAV · 32-bit float · 44.1 kHz' : st.fmt === 'wav' ? `WAV · ${st.bits}-bit · 44.1 kHz` : 'MP3 · 320 kbps · 44.1 kHz';
     const b = document.createElement('button');
     b.className = 'xgo';
     b.textContent = busy ? '만드는 중…' : '파일 만들기';

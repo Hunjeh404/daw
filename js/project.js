@@ -51,7 +51,7 @@ export function serialize(E, name, id) {
     tracks: E.tracks.map(trackState),
     mm: structuredClone(E.mm), mode: E.mode, loop: { ...E.loop },
     ana: { rawLufs: E.ana.rawLufs ?? null, procLufs: E.ana.procLufs ?? null, refLufs: E.ana.refLufs ?? null, hasFit: !!E.ana.hasFit },
-    exp: { scope: exp.scope, fmt: exp.fmt, bits: exp.bits, off: [...(exp.off || [])], a: exp.a, b: exp.b, fi: exp.fi, fo: exp.fo, tail: exp.tail, tailAuto: exp.tailAuto },
+    exp: { scope: exp.scope, fmt: exp.fmt, bits: exp.bits, off: [...(exp.off || [])], stemOff:[...(exp.stemOff || [])], a: exp.a, b: exp.b, fi: exp.fi, fo: exp.fo, tail: exp.tail, tailAuto: exp.tailAuto },
     meta: {
       title: meta.title || '', artist: meta.artist || '', lyrics: meta.lyrics || '', srt: meta.srt || null, srtName: meta.srtName || '', saveSrt: meta.saveSrt !== false,
       art: meta.art ? { mime: meta.art.mime, b64: b64(meta.art.bytes) } : null,
@@ -86,7 +86,7 @@ export function applyProject(E, p0) {
   E.mode = p.mode === 'ref' && E.hasRef ? 'ref' : 'apply';
   E.loop = { ...p.loop };
   E.ana = { ...p.ana };
-  if (E.exp) Object.assign(E.exp, { ...p.exp, off: new Set(p.exp.off || []), b: p.exp.b ?? null, tail: p.exp.tail ?? 1, tailAuto: p.exp.tailAuto ?? true });
+  if (E.exp) Object.assign(E.exp, { ...p.exp, stemOff:new Set(p.exp?.stemOff ?? p.exp?.off ?? []), off:new Set(p.exp?.off || []), b: p.exp?.b ?? null, tail: p.exp?.tail ?? 1, tailAuto: p.exp?.tailAuto ?? true });
   if (E.meta) {
     const m = p.meta || {};
     let art = null;
@@ -98,6 +98,8 @@ export function applyProject(E, p0) {
 
 // 새로 푼 음원 src를 채울 빈 자리 (길이·채널이 같고, 이름이 같으면 우선). 없으면 null
 export function matchSource(E, src) {
+  const known=E.missingSources.find(s=>s.name===src.name && s.ch===src.ch && Math.abs(s.frames-src.frames)<=1);
+  if (known) return known;
   const holes = E.missingSources.filter((s) => s.frames === src.frames && s.ch === src.ch);
   if (!holes.length) return null;
   return holes.find((s) => s.name === src.name) || (E.guided ? null : holes[0]);

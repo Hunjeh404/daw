@@ -48,5 +48,5 @@ test('48 kHz import preserves the full-song frame count across decoder windows',
   }};
   let total=0;
   for await (const {count} of decodedWavChunks(ctx,file,layout)) total+=count;
-  assert.equal(total,Math.floor(seconds*rate/(rate/target)));
+  assert.equal(total,Math.floor(seconds*target));
 });

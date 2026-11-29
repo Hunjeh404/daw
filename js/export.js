@@ -2,6 +2,7 @@
 import { renderRange } from './render.js';
 import { WavWriter, Mp3Writer, zip, download } from './filewrite.js';
 import { MixMeter } from './master-export.js';
+import { readWindow } from './pcm.js';
 import { fadeBuffer } from './fades.js';
 
 const safe = (s) => (s || '').replace(/[\\/:*?"<>|]/g, '_').trim();
@@ -9,9 +10,25 @@ const safe = (s) => (s || '').replace(/[\\/:*?"<>|]/g, '_').trim();
 // 트랙별 파일용 마스터: 마스터 처리는 빼고 입력 음량과 공용 리버브만 남김
 function stemMaster(mm) {
   const m = structuredClone(mm);
+  if (m.fixed) m.fixed.on = false;
   m.low.on = false; m.eq.on = false; if (m.tone) m.tone.on = false; m.space.on = false; m.tamer.on = false; m.glue.on = false;
   m.lim = { ...m.lim, on: false, gainOnly: true };
   return m;
+}
+
+export function includedTracks(tracks, st) {
+  const live=tracks.filter(t=>!t.mix.ref), solo=live.some(t=>t.solo);
+  return live.filter(t=>st.scope==='mix' ? !t.muted && (!solo || t.solo) && !st.off.has(t.id) : !st.stemOff.has(t.id));
+}
+
+export async function rawStem(E, t, a, b, progress) {
+  const wav=new WavWriter(b-a,32), view=E.srcView(t,true);
+  for (let at=a; at<b; at+=131072) {
+    const end=Math.min(b,at+131072);
+    wav.push(...await readWindow(view,at,end));
+    progress?.((end-a)/(b-a));
+  }
+  return wav.finish();
 }
 
 export async function exportAudio(E, opt, onProgress) {
@@ -27,6 +44,15 @@ export async function exportAudio(E, opt, onProgress) {
   const ext = fmt === 'mp3' ? 'mp3' : 'wav';
   const base = safe(meta.title) || 'mix';
   const make = (m) => (fmt === 'mp3' ? new Mp3Writer(m) : new WavWriter(dur, bits, m));
+  if (scope==='raw') {
+    const files=[];
+    for(const [i,t] of tracks.entries()) {
+      const blob=await rawStem(E,t,a,b,p=>onProgress?.((i+p)/tracks.length));
+      files.push({name:String(i+1).padStart(2,'0')+' '+safe(t.name)+'.wav',blob});
+    }
+    const archive=await zip(files); download(archive,base+' 재편집용 스템.zip');
+    return {files:files.length,size:archive.size};
+  }
   let clipped = 0;
   if (scope === 'mix') {
     const w = make(meta);

@@ -153,7 +153,7 @@ export class Engine {
 
   // 빈 자리에 새로 푼 음원을 채운다 (새 음원 항목은 없앰)
   fillSource(hole, src) {
-    Object.assign(hole, { float: !!src.float, file: src.file, peaks: src.peaks, scale: src.scale, fileId: src.fileId, missing: false });
+    Object.assign(hole, { frames:src.frames, float: !!src.float, file: src.file, peaks: src.peaks, scale: src.scale, fileId: src.fileId, missing: false });
     this.sources.delete(src.sid);
     this.srcIdx.delete(src.idx);
     for (const t of this.tracks) if (t.clips.some((c) => c.sid === hole.sid)) this.updateSegs(t);
@@ -185,17 +185,17 @@ export class Engine {
     fxc.out.connect(toSum).connect(this.M.sum);
     fxc.send.connect(this.M.vin);
     fxc.trim.connect(refGain).connect(this.out);
+    const dryGain=this.ctx.createGain();dryGain.gain.value=0;node.connect(dryGain).connect(this.out);
     const cat = opts.cat || category(name);
     if (cat === 'drums') toSum.connect(this.M.drumKey);
     else this.M.drumKey.connect(fxc.fx, 0, 1);
     if (cat === 'vocal') toSum.connect(this.M.vocalKey);
     const t = {
       id: opts.id || crypto.randomUUID(), name, color: opts.color,
-      node, fxc, toSum, refGain, cat, sent: new Set(), mix: trackDefaults(),
+      node, dryGain, fxc, toSum, refGain, cat, sent: new Set(), mix: trackDefaults(),
       clips: [], xfade: true, volumeDb: 0, muted: false, solo: false, under: 0,
       segs: [],
     };
-    if (cat === 'vocal') t.mix.mono = true;   // 리드 보컬은 좌우 한쪽에만 있는 잡음·번짐을 없애려고 모노로 시작
     node.port.onmessage = (e) => {
       if (e.data.type === 'tick') { t.under = e.data.under; this.feed(); }
     };
@@ -222,9 +222,14 @@ export class Engine {
   }
 
   // 트랙이 쓰는 음원 정보 (분석·렌더용: 워커로도 보낼 수 있는 값만)
-  srcView(t) {
-    const srcs = {};
-    for (const s of t.segs) { const src = this.sources.get(s.sid); if (src && !src.missing) srcs[s.sid] = { file: src.file, ch: src.ch, scale: src.scale, float: !!src.float }; }
+  srcView(t,unprocessed=false) {
+    const srcs={};
+    for(const seg of t.segs) {
+      const source=this.sources.get(seg.sid);
+      if(!source || source.missing) continue;
+      const sound=unprocessed && source.sounds ? source.sounds.wet : source;
+      srcs[seg.sid]={file:sound.file,ch:source.ch,scale:sound.scale,float:!!sound.float};
+    }
     return { segs: t.segs, srcs };
   }
 
@@ -393,7 +398,8 @@ export class Engine {
     for (const t of this.tracks) {
       const on = monitor ? monitor.type === 'wet' && t.id === monitor.track : P ? !P.off.has(t.id) : !t.muted && (!anySolo || t.solo || t.mix.ref);
       const isRef = t.mix.ref;
-      set(t.fxc.fader.gain, on && !isRef ? (raw ? 1 : dbToLin(t.volumeDb)) : 0);
+      set(t.dryGain.gain,P?.raw && on && !isRef ? 1 : 0);
+      set(t.fxc.fader.gain, !P?.raw && on && !isRef ? (raw ? 1 : dbToLin(t.volumeDb)) : 0);
       set(t.toSum.gain, isRef || monitor ? 0 : 1);
       set(t.refGain.gain, refMode && isRef && on ? dbToLin(this.refMatchDb()) : 0);
       applyTrack(t.fxc, spatialMix(t, this.mm, shift), raw || isRef, this.ctx, t.ana?.lufs ?? -20);
@@ -555,7 +561,7 @@ export class Engine {
   // keep: 음원은 남긴다 (되돌리기·붙여넣기에서 아직 쓸 수 있으므로)
   async removeTrack(t, keep) {
     try { t.node.port.postMessage({ type: 'stop' }); } catch {}
-    for (const n of [t.node, t.fxc.out, t.fxc.send, t.toSum, t.refGain]) { try { n.disconnect(); } catch {} }
+    for (const n of [t.node, t.dryGain, t.fxc.out, t.fxc.send, t.toSum, t.refGain]) { try { n.disconnect(); } catch {} }
     if (t.cat !== 'drums') this.M.drumKey.disconnect(t.fxc.fx, 0, 1);
     const part = this.guided?.parts.find(p => p.trackId === t.id);
     if (part) part.version = t.mix.version;

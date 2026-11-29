@@ -760,7 +760,7 @@ $('aDelTrack').onclick = async () => {
   engine.stop(); updatePlayBtn();
   await engine.removeTrack(t, true);
   t.row.remove();
-  engine.exp?.off.delete(t.id);
+  engine.exp?.off.delete(t.id); engine.exp?.stemOff.delete(t.id);
   if (sel && sel.t === t) sel = null;
   curT = null;
   if (wasRef && engine.mode === 'ref') engine.mode = 'apply';
@@ -894,12 +894,12 @@ function renderCompare() {
 let fixedJob = null;
 function ensureFixed() {
   if (fixedJob || loading || engine.loading || engine.guidedPending || !engine.tracks.length || engine.mm.fixed?.scanned) return;
-  engine.mm.fixed = { on: true, tones: [], scanned: false, busy: true };
+  engine.mm.fixed = { on: false, tones: [], scanned: false, busy: true };
   const mm = engine.mm;
   fixedJob = measureSpread(engine, readWindow).catch(() => {}).then(() => detectTones(engine)).catch(() => []).then((tones) => {
     fixedJob = null;
     if (engine.mm !== mm) return;             // 그사이 새 프로젝트
-    engine.mm.fixed = { on: true, tones, scanned: true };
+    engine.mm.fixed = { on: false, tones, scanned: true };
     engine.applyAll();
     refreshTabs();
   });

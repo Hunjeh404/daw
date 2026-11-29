@@ -60,6 +60,7 @@ class TrackPlayer extends AudioWorkletProcessor {
           if (e < s.fo) g *= Math.sin(HALF_PI * e / s.fo);
           const ch = s.ch;
           const k = (src - b * BLOCK) * ch;
+          if(k<0 || k+ch>data.length) continue;
           g *= s.k / 32768;          // 음원마다 0dB 넘는 부분을 보존하려고 줄여 담은 배율을 되돌림
           const vl = data[k];
           l += vl * g;

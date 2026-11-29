@@ -36,7 +36,7 @@ export async function* decodedWavChunks(ctx, file, layout, signal) {
     const lo = Math.max(0,pos-guard), end = Math.min(pos+block,frames), hi = Math.min(end+guard,frames);
     // A separately rounded final window can be one frame short. Give the
     // resampler its zero extension explicitly, then trim on the song's grid.
-    const extend = rate !== target && pos > 0 && end === frames;
+    const extend = rate !== target && end === frames;
     const silence = new Uint8Array(extend ? 128*stride : 0);
     if (bits === 8) silence.fill(128);
     const bytes = (hi-lo)*stride + silence.length;
@@ -49,7 +49,7 @@ export async function* decodedWavChunks(ctx, file, layout, signal) {
     const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
     const skip = (pos-lo)/rate*target;
     const count = end !== frames ? (end-pos)/rate*target :
-      extend ? Math.floor(frames/(rate/target)) - pos/rate*target : buf.length-skip;
+      extend ? Math.floor(frames*target/rate) - pos/rate*target : buf.length-skip;
     if (count <= 0 || count+skip > buf.length) throw Error('WAV 구간의 길이를 읽지 못했습니다.');
     yield { buf, skip, count };
   }

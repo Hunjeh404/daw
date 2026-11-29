@@ -35,7 +35,7 @@ export class WavWriter {
     const h = new DataView(new ArrayBuffer(36));
     const w = (o, s) => { for (let i = 0; i < s.length; i++) h.setUint8(o + i, s.charCodeAt(i)); };
     w(0, 'RIFF'); h.setUint32(4, 4 + 24 + infoLen + 8 + dataBytes, true); w(8, 'WAVE');
-    w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 2, true);
+    w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, bits===32 ? 3 : 1, true); h.setUint16(22, 2, true);
     h.setUint32(24, SR, true); h.setUint32(28, SR * 2 * bps, true); h.setUint16(32, 2 * bps, true); h.setUint16(34, bits, true);
     this.parts.push(new Uint8Array(h.buffer));
     if (info) this.parts.push(...info);
@@ -49,7 +49,11 @@ export class WavWriter {
   push(L, R) {
     const n = L.length;
     for (let i = 0; i < n; i++) { const a = Math.max(Math.abs(L[i]), Math.abs(R[i])); if (a > this.max) this.max = a; }
-    if (this.bits === 16) {
+    if (this.bits===32) {
+      const out=new Float32Array(2*n);
+      for(let i=0;i<n;i++) {out[2*i]=L[i];out[2*i+1]=R[i];}
+      this.parts.push(out);
+    } else if (this.bits === 16) {
       const out = new Int16Array(n * 2);
       for (let i = 0; i < n; i++) {
         for (let c = 0; c < 2; c++) {
