@@ -266,7 +266,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
       const s = statusOf(src);
       if (src?.sounds) {
         row.append(segmented([['on', '켬'], ['off', '끔']], src.dryOn ? 'on' : 'off', (v) => { setDry(E,src,v==='on');if(t.mix.voiceDry) t.mix.voiceDry.on=src.dryOn;changed(); render(); }));
-        card.append(row);
+        card.append(row, statusLine(src));
       } else {
         const st = statusLine(src);
         st.classList.add('grow');
