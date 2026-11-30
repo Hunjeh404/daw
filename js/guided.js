@@ -87,7 +87,7 @@ export async function rebuildGuided(E, status, signal) {
       staged.push({ parent, mode: out.mode, source: {
         sid: out.id, fileId: out.id, file: await handle.getFile(), idx: E.nextIdx++,
         name: parent.name, frames: out.frames, ch: 2, scale: 1, float: true,
-        peaks: out.peaks, changeDb:out.changeDb,compareGain:out.compareGain,regions:out.regions,lag:out.lag,correlation:out.correlation, derived: true,
+        peaks: out.peaks, changeDb:out.changeDb,compareGain:out.compareGain,regions:out.regions,hintFrames:out.hintFrames,lag:out.lag,correlation:out.correlation, derived: true,
       } });
     }
   } catch (err) {
@@ -98,7 +98,13 @@ export async function rebuildGuided(E, status, signal) {
     E.sources.set(source.sid, source); E.srcIdx.set(source.idx, source);
     (parent.variants ||= {})[mode] = source.sid;
   }
-  for (const t of E.tracks) E.updateSegs(t);
+  for (const t of E.tracks) {
+    for (const clip of t.clips) {
+      const parent=E.sources.get(clip.sid);
+      if (parent?.variants && clip.src===0 && clip.len===parent.frames) clip.len=sources[0].frames;
+    }
+    E.updateSegs(t);
+  }
   E.applyAll();
 }
 

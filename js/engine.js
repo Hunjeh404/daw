@@ -3,7 +3,7 @@
 // 편집은 원본을 건드리지 않고 클립(어느 음원의 어디를 타임라인 어디에 놓을지)만 바꾼다.
 // 음원(sources)과 트랙은 따로다. 트랙은 여러 음원의 조각을 담을 수 있고, 빈 트랙도 있다.
 
-import { buildTrackChain, applyTrack, buildMaster, applyMaster, spatialMix, spreadShift, trackDefaults, masterDefaults } from './mixgraph.js';
+import { buildTrackChain, applyTrack, buildMaster, applyMaster, spatialMix, spreadShift, trackDefaults, masterDefaults, stemMaster } from './mixgraph.js';
 import { fadeGain } from './fades.js';
 import { category } from './cats.js';
 import { wavLayout, decodedWavChunks } from './wav-chunks.js';
@@ -346,15 +346,16 @@ export class Engine {
   // 전체 믹스에서만 원곡에 대한 차이를 더한다. 솔로와 트랙별 출력은 선택한 음원 자체다.
   bedSegments(mode = 'apply', monitor = null) {
     if (!this.guided || this.guidedPending) return [];
-    const layer = (sid, sign, clip) => {
+    const layer = (sid, sign, clip, original=false) => {
       const s = this.sources.get(sid);
+      const sound=original && s.sounds ? s.sounds.wet : s;
       return { start: 0, end: s.frames, src: 0, fi: 0, fo: 0, ...clip,
-        sid, sign, idx: s.idx, ch: s.ch, k: sign * (s.float ? 32768 : s.scale) };
+        sid, sign, idx: sound.idx, ch: s.ch, k: sign * (sound.float ? 32768 : sound.scale) };
     };
     if (monitor) {
       const t = this.tracks.find(t => t.id === monitor.track);
       if (!t) return [];
-      const guides=t.segs.filter(s=>!s.overlay).map(s=>layer(this.sources.get(s.canonical)?.variants?.guide || s.canonical,1,s));
+      const guides=t.segs.filter(s=>!s.overlay).map(s=>layer(this.sources.get(s.canonical)?.variants?.guide || s.canonical,1,s,true));
       if(monitor.type==='source') return guides;
       const active=t.segs.map(s=>layer(s.sid,s.sign ?? 1,s));
       if(monitor.type==='selected') return active;
@@ -418,7 +419,8 @@ export class Engine {
       set(t.refGain.gain, refMode && isRef && on ? dbToLin(this.refMatchDb()) : 0);
       applyTrack(t.fxc, spatialMix(t, this.mm, shift), raw || isRef, this.ctx, t.ana?.lufs ?? -20);
     }
-    applyMaster(this.M, this.mm, raw, this.ctx, refMode || (monitor && monitor.type !== 'wet') ? -Infinity : raw && !this.guided ? this.rawMatchDb() : 0, false, this.prev ? null : this.fixedListen ?? null);
+    const master=P?.isolated && !P.raw ? stemMaster(this.mm) : this.mm;
+    applyMaster(this.M, master, raw, this.ctx, refMode || (monitor && monitor.type !== 'wet') ? -Infinity : raw && !this.guided ? this.rawMatchDb() : 0, false, this.prev ? null : this.fixedListen ?? null);
   }
   applyGains() { this.applyAll(); }
   get hasRef() { return !!this.guided || this.tracks.some((t) => t.mix.ref); }

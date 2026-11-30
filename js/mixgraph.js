@@ -180,6 +180,15 @@ export function masterFxParams(mm, raw, matchDb = 0) {
 }
 const verbDuckParams = (mm) => ({ duck: { on: mm.verb.duck.on, depth: mm.verb.duck.depth, key: 'vocal' } });
 
+// 트랙별 파일용 마스터: 마스터 처리는 빼고 입력 음량과 공용 리버브만 남김
+export function stemMaster(mm) {
+  const m = structuredClone(mm);
+  if (m.fixed) m.fixed.on = false;
+  m.low.on = false; m.eq.on = false; if (m.tone) m.tone.on = false; m.space.on = false; m.tamer.on = false; m.glue.on = false;
+  m.lim = { ...m.lim, on: false, gainOnly: true };
+  return m;
+}
+
 export function buildMaster(ctx, dest, mm) {
   const sum = ctx.createGain();
   const hp = biquad(ctx, 'highpass', 30, 0.707);

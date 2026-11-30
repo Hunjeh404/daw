@@ -224,32 +224,73 @@ function phrase(E,t,src) {
   return [seg.src+pos-seg.start,seg.src+end-seg.start];
 }
 
-export async function dereverb(E,t,region,changed) {
+async function patchTake(E,src,wet,base,replacement,a,b) {
+  const fileId=crypto.randomUUID();
+  const handle=await E.root.getFileHandle(fileId+'.pcm',{create:true});
+  const peaks=new Float32Array(Math.ceil(src.frames/1024));
+  const current=wholeView({...src,...base}), original=wholeView({...src,...wet});
+  let writer;
+  try {
+    writer=await handle.createWritable();
+    for (let at=0; at<src.frames; at+=131072) {
+      const end=Math.min(at+131072,src.frames), left=Math.max(a,at), right=Math.min(b,end);
+      const channels=await readWindow(current,at,end);
+      if (left<right) {
+        const restored=replacement ? null : await readWindow(original,left,right);
+        for (let c=0; c<src.ch; c++) {
+          const from=replacement ? replacement.getChannelData(c).subarray(left-a,right-a) : restored[c];
+          const output=channels[c];
+          for (let i=left; i<right; i++) {
+            const weight=Math.min(1,a?(i-a)/441:1,b<src.frames?(b-1-i)/441:1);
+            const idx=i-at;
+            output[idx]+=weight*(from[i-left]-output[idx]);
+          }
+        }
+      }
+      await E.writePcm(writer,{getChannelData:c=>channels[c]},src.ch,end-at,peaks,1,true,0,at);
+    }
+    await writer.close();
+    return {file:await handle.getFile(),fileId,peaks,scale:1,float:true,idx:E.nextIdx++};
+  } catch (err) {
+    try {await writer?.abort();} catch {}
+    await E.root.removeEntry(fileId+'.pcm').catch(()=>{});
+    throw err;
+  }
+}
+
+export async function dereverb(E,t,region,changed,restore=false) {
   const src=trackSource(E,t);
-  if(!src || status.get(src)?.state==='run') return;
+  if(!src || status.get(src)?.state==='run' || (restore && !src.sounds)) return;
   const say=(state,msg)=>{status.set(src,{state,msg});changed();};
+  let fresh;
   try {
     const [a,b]=region ? phrase(E,t,src) : [0,src.frames],wet=src.sounds?.wet || pick(src);
-    const stride=src.ch*(wet.float?4:2),part={...src,...wet,file:wet.file.slice(a*stride,b*stride),frames:b-a};
-    say('run','잔향 보정 후보를 만드는 중');
-    const {out,gain}=await runJob('/api/dereverb',part,null,m=>say('run',m));
-    if(E.sources.get(src.sid)!==src) return;
-    const dry=await fitBuffer(E,out,part,gain),v=wholeView({...src,...wet});
-    const buf=E.ctx.createBuffer(src.ch,src.frames,SR);
-    for(let at=0;at<src.frames;at+=WIN) {
-      const channels=await readWindow(v,at,Math.min(src.frames,at+WIN));
-      for(let c=0;c<src.ch;c++) buf.copyToChannel(channels[c],c,at);
+    const previous=src.sounds?.dry;
+    say('run',restore?'선택 구간 원음 복원 중':'잔향 보정 후보를 만드는 중');
+    let replacement=null;
+    if (!restore) {
+      const stride=src.ch*(wet.float?4:2),part={...src,...wet,file:wet.file.slice(a*stride,b*stride),frames:b-a};
+      const {out,gain}=await runJob('/api/dereverb',part,null,m=>say('run',m));
+      if (trackSource(E,t)!==src) return;
+      replacement=await fitBuffer(E,out,part,gain);
     }
-    for(let c=0;c<src.ch;c++) {
-      const d=buf.getChannelData(c),f=dry.getChannelData(c);
-      for(let i=0;i<b-a;i++){const w=Math.min(1,a?i/441:1,b<src.frames?(b-a-1-i)/441:1);d[a+i]+=w*(f[i]-d[a+i]);}
-    }
-    const fresh=await E.addBuffer(src.name,buf,{float:true}),key=await saveTake(fresh);
-    if(E.sources.get(src.sid)!==src){await E.removeSource(fresh);return;}
-    E.sources.delete(fresh.sid);src.sounds={wet,dry:pick(fresh)};src.dryOn=false;
+    fresh=await patchTake(E,src,wet,region && previous ? previous : wet,replacement,a,b);
+    if (trackSource(E,t)!==src) return;
+    const key=await saveTake(fresh);
+    if (trackSource(E,t)!==src) return;
+    src.sounds={wet,dry:fresh};src.dryOn=false;
     t.mix.voiceDry={key,on:true,version:t.mix.version || 'source',a,b};setDry(E,src,true);
-    say('done','잔향 보정 후보를 원음과 비교할 수 있습니다.');
+    fresh=null;
+    if (previous) {
+      E.srcIdx.delete(previous.idx);
+      if (previous.fileId) await E.root.removeEntry(previous.fileId+'.pcm').catch(()=>{});
+    }
+    say('done',restore?'선택한 구간의 원음을 복원했습니다.':'잔향 보정 후보를 원음과 비교할 수 있습니다.');
   } catch(err){say('err',err.message);}
+  finally {
+    if (fresh) await E.root.removeEntry(fresh.fileId+'.pcm').catch(()=>{});
+    if (status.get(src)?.state==='run') status.delete(src);
+  }
 }
 
 async function remakeVoice(E, hole, from, changed) {

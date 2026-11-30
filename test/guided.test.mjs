@@ -162,6 +162,8 @@ test('a single bass MIDI can affect a shared residual while retaining the mixtur
   const hinted=(await run([ref,a,b],[{kind:'bass',notes:[{t:0,end:2,note:45}]},{}],true,true,true)).filter(v=>v.mode==='auto');
   const noHint=(await run([ref,a,b],[{},{}],true,true,true)).filter(v=>v.mode==='auto');
   assert.ok(amplitude(hinted[0].data,110)>amplitude(noHint[0].data,110)+.0005);
+  assert.ok(hinted[0].hintFrames>0 && hinted[0].hintFrames<=frames);
+  assert.equal(noHint[0].hintFrames,0);
   for(let i=0;i<ref.length;i+=31) assert.ok(Math.abs(hinted[0].data[i]+hinted[1].data[i]-ref[i])<1e-6);
 });
 

@@ -25,6 +25,12 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
   const live = () => E.tracks.filter((t) => !t.mix.ref);
   const included = () => includedTracks(E.tracks,st);
 
+  function setBoundary(key, value, duration) {
+    const gap = Math.min(1, duration);
+    if (key === 'a') st.a = Math.max(0, Math.min(value, st.b-gap));
+    else st.b = Math.min(duration, Math.max(value, st.a+gap));
+  }
+
   // 박자 (포함 트랙·클립이 바뀔 때만 다시 계산)
   // 끝 지점마다 한 번 계산해 두고, 계산 중이면 끝난 뒤 화면을 고친다
   let envKey = '', envVal = null, gKey = '', gVal = null, gJob = null, onGrid = null;
@@ -100,7 +106,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
     // 구간: 앞뒤 자르기와 전체 페이드
     const dur = E.duration / SR;
     if (st.b == null || st.b > dur) st.b = dur;
-    if (st.a > st.b - 1) st.a = Math.max(0, st.b - 1);
+    setBoundary('a', st.a, dur);
     const cR = card('구간');
     const sum = document.createElement('div');
     sum.className = 'xv';
@@ -115,14 +121,14 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
     paintSum();
     cR.appendChild(sum);
     cR.appendChild(waveBox(st.scope==='raw' ? dur : Math.max(dur, st.b + st.tail), paintSum, dur));
-    const timeSlider = (label, key, lo) => slider({ label, min: 0, max: dur.toFixed(1), step: 0.1, noUndo: true, get: () => st[key], show: tfmt, edit: (v) => v.toFixed(1),
-      set: (v) => { st[key] = key === 'a' ? Math.min(v, st.b - 1) : Math.max(v, st.a + 1); paintSum(); wave?.draw(); syncPrev(); } });
+    const timeSlider = (label, key) => slider({ label, min: 0, max: dur, step: 0.1, noUndo: true, get: () => st[key], show: tfmt, edit: (v) => v.toFixed(1),
+      set: (v) => { setBoundary(key, v, dur); paintSum(); wave?.draw(); syncPrev(); } });
     cR.append(timeSlider('시작', 'a'), timeSlider('끝', 'b'));
     const btns = document.createElement('div');
     btns.className = 'xbtns';
     const mk = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { fn(); render(); }; btns.appendChild(b); };
-    mk('재생 위치를 시작으로', () => { st.a = Math.min(E.position / SR, st.b - 1); });
-    mk('재생 위치를 끝으로', () => { st.b = Math.max(E.position / SR, st.a + 1); });
+    mk('재생 위치를 시작으로', () => { setBoundary('a', E.position / SR, dur); });
+    mk('재생 위치를 끝으로', () => { setBoundary('b', E.position / SR, dur); });
     mk('처음~끝 전체', () => { st.a = 0; st.b = dur; });
     cR.appendChild(btns);
     if (st.scope==='raw') {onGrid=null; paintFoot(); syncPrev(); body.scrollTop=y;return;}
@@ -378,8 +384,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
       if (!drag.key) { setView(drag.v0 - ((x - drag.x0) / W) * span(), span()); draw(); return; }
       const sec = Math.max(0, Math.min(dur, xs(x)));
       const r1 = (v) => Math.round(v * 10) / 10;
-      if (drag.key === 'a') st.a = r1(Math.min(sec, st.b - 1));
-      if (drag.key === 'b') st.b = r1(Math.min(song, Math.max(sec, st.a + 1)));
+      if (drag.key === 'a' || drag.key === 'b') setBoundary(drag.key, r1(sec), song);
       if (drag.key === 'fi') st.fi = r1(Math.max(0, Math.min(sec - st.a, 10)));
       if (drag.key === 'fo') st.fo = r1(Math.max(0, Math.min(st.b - sec, 20)));
       const room = st.b - st.a;

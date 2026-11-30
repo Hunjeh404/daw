@@ -1,12 +1,14 @@
 // Use the complex guide as the baseline. The shared correction across parts
 // preserves both stereo channels of the reference, including cancellation.
 export class GuideDecision {
-  constructor(width) {
+  constructor(width, parts) {
     this.blend=new Float64Array(width);
     this.denom=new Float64Array(width);
+    this.used=new Uint8Array(parts);
     this.residual=Array.from({length:2},()=>({re:new Float64Array(width),im:new Float64Array(width)}));
   }
   prepare(bins,energy,total,hints,previous) {
+    this.used.fill(0);
     let shared=0,overall=0;
     for(let k=0;k<total.length;k++) {
       let sumPower=0,error=0,largest=0,denom=0;
@@ -26,6 +28,14 @@ export class GuideDecision {
       const attack=mix>2.5*(previous[k]+1e-8);
       const excess=overlap>.12 && sumPower>1.18*total[k] && mix<.83*sumPower && error>.01*sumPower && total[k]>1e-5;
       this.blend[k]=excess && !attack ? Math.min(.75,this.blend[k]+.2) : 0;
+      if (denom > 1e-20 && error > 1e-10) {
+        for (let j=0; j<hints.length; j++) {
+          if (!hints[j][k] || this.used[j]) continue;
+          const own=energy[j+1][k];
+          const change=own*((1+.5*hints[j][k])/denom - 1/(total[k] || 1));
+          if (change*change*error > Math.max(1e-10,mix*1e-8)) this.used[j]=1;
+        }
+      }
       overall+=mix;
       if(!attack && overlap>.17 && sumPower>1.22*total[k] && mix>1e-5) shared+=mix;
     }

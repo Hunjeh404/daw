@@ -32,11 +32,16 @@ export class WavWriter {
     const dataBytes = frames * 2 * bps;
     const info = infoChunk(meta || {});
     const infoLen = info ? info.reduce((s, p) => s + p.length, 0) : 0;
-    const h = new DataView(new ArrayBuffer(36));
+    const floating = bits === 32;
+    const h = new DataView(new ArrayBuffer(floating ? 50 : 36));
     const w = (o, s) => { for (let i = 0; i < s.length; i++) h.setUint8(o + i, s.charCodeAt(i)); };
-    w(0, 'RIFF'); h.setUint32(4, 4 + 24 + infoLen + 8 + dataBytes, true); w(8, 'WAVE');
-    w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, bits===32 ? 3 : 1, true); h.setUint16(22, 2, true);
+    w(0, 'RIFF'); h.setUint32(4, h.byteLength + infoLen + dataBytes, true); w(8, 'WAVE');
+    w(12, 'fmt '); h.setUint32(16, floating ? 18 : 16, true); h.setUint16(20, floating ? 3 : 1, true); h.setUint16(22, 2, true);
     h.setUint32(24, SR, true); h.setUint32(28, SR * 2 * bps, true); h.setUint16(32, 2 * bps, true); h.setUint16(34, bits, true);
+    if (floating) {
+      h.setUint16(36, 0, true);
+      w(38, 'fact'); h.setUint32(42, 4, true); h.setUint32(46, frames, true);
+    }
     this.parts.push(new Uint8Array(h.buffer));
     if (info) this.parts.push(...info);
     const d = new DataView(new ArrayBuffer(8));

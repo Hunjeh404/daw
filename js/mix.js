@@ -1,4 +1,5 @@
 import { measureGuideSum } from './guide-metrics.js';
+import { SR } from './engine.js';
 // 같은 설정을 실시간 재생과 파일 출력에 사용한다.
 import { slider, segmented, toggle, section } from './ui.js';
 import { server, statusOf, trackSource, canDereverb, dereverb, setDry, retryVoice, listModels, uploadModel, deleteModel, convertTrack } from './voice.js';
@@ -135,7 +136,11 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
       pushUndo();t.mix.version=v;E.updateSegs(t);changed();render();
     }));
     const auto=E.sources.get(parent.variants.auto),src=trackSource(E,t);
-    if(part.midiStatus) card.append(el('div','note','MIDI · '+part.midiStatus));
+    if (part.midiStatus) {
+      const usage=part.notes?.length && auto?.hintFrames!=null
+        ? ' · 배분이 달라진 시간 '+(auto.hintFrames/SR).toFixed(1)+'초' : '';
+      card.append(el('div','note','MIDI · '+part.midiStatus+usage));
+    }
     if(E.guided.reviewMessage) card.append(el('div','note',E.guided.reviewMessage));
     if(auto?.correlation!=null) card.append(el('div','note','정렬 '+auto.lag+'샘플 · 최저 상관 '+auto.correlation.toFixed(2)));
     const listening=E.monitor?.track===t.id ? E.monitor.type : 'mix';
@@ -275,10 +280,12 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
         }
         card.append(row);
       }
-      if(src && !src.missing && server.url) {
+      if(src && !src.missing && (server.url || src.sounds)) {
         const actions=el('div','xbtns');
-        for(const [label,region] of [['선택 구간 보정',true],['보컬 전체 보정',false]]) {
-          const b=el('button',null,label);b.disabled=s?.state==='run';b.onclick=()=>dereverb(E,t,region,voicePaint);actions.append(b);
+        const choices=server.url ? [['선택 구간 보정',true,false],['보컬 전체 보정',false,false]] : [];
+        if (src.sounds) choices.push(['선택 구간 원음 복원',true,true]);
+        for(const [label,region,restore] of choices) {
+          const b=el('button',null,label);b.disabled=s?.state==='run';b.onclick=()=>dereverb(E,t,region,voicePaint,restore);actions.append(b);
         }
         card.append(actions,el('div','note','반복 범위 또는 재생 위치부터 최대 10초를 선택 구간으로 사용합니다.'));
       }

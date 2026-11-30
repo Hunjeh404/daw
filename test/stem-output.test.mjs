@@ -20,7 +20,11 @@ test('raw float stems preserve stereo and samples above full scale',async()=>{
   const E={srcView:()=>({segs:[{sid:'s',start:0,end:4,src:0,fi:0,fo:0}],srcs:{s:{ch:2,float:true,file:new Blob([data])}}})};
   const raw=await(await rawStem(E,{volumeDb:-18,mix:{mono:true,send:.9}},0,4)).arrayBuffer();
   const h=new DataView(raw);assert.equal(h.getUint16(20,true),3);assert.equal(h.getUint16(34,true),32);
-  assert.deepEqual(new Float32Array(raw,44),data);
+  assert.equal(h.getUint32(4,true),raw.byteLength-8);
+  assert.equal(h.getUint32(38),0x66616374);
+  assert.equal(h.getUint32(46,true),4);
+  const samples=Float32Array.from({length:data.length},(_,i)=>h.getFloat32(58+i*4,true));
+  assert.deepEqual(samples,data);
 });
 
 test('a restored region follows edited source offsets with smooth edges',async()=>{

@@ -1,20 +1,12 @@
 // 내보내기: 전체 믹스 한 파일, 또는 트랙별 파일을 zip 하나로
 import { renderRange } from './render.js';
 import { WavWriter, Mp3Writer, zip, download } from './filewrite.js';
+import { stemMaster } from './mixgraph.js';
 import { MixMeter } from './master-export.js';
 import { readWindow } from './pcm.js';
 import { fadeBuffer } from './fades.js';
 
 const safe = (s) => (s || '').replace(/[\\/:*?"<>|]/g, '_').trim();
-
-// 트랙별 파일용 마스터: 마스터 처리는 빼고 입력 음량과 공용 리버브만 남김
-function stemMaster(mm) {
-  const m = structuredClone(mm);
-  if (m.fixed) m.fixed.on = false;
-  m.low.on = false; m.eq.on = false; if (m.tone) m.tone.on = false; m.space.on = false; m.tamer.on = false; m.glue.on = false;
-  m.lim = { ...m.lim, on: false, gainOnly: true };
-  return m;
-}
 
 export function includedTracks(tracks, st) {
   const live=tracks.filter(t=>!t.mix.ref), solo=live.some(t=>t.solo);

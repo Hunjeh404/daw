@@ -209,7 +209,7 @@ async function separate({ root, sources, parts, automatic = false, stereoWiener 
   const rhythmShare = new Float64Array(width);
   const spatial = automatic && stereoWiener && sources[0].ch === 2 && sources.slice(1).some(s => s.ch === 2)
     ? new StereoWiener(sources, width) : null;
-  const decision=adaptive ? new GuideDecision(width) : null;
+  const decision=adaptive ? new GuideDecision(width,parts.length) : null;
   const aligned=adaptive && (lag || sources.some(s=>s.frames!==frames));
   const review=checkpoint?.review || [];
   const modes = adaptive ? ['auto','wav',...(aligned ? ['guide'] : [])] : automatic ? ['auto'] : parts.some(p => p.notes?.length) ? ['wav','repair','midi'] : ['wav','repair'];
@@ -229,7 +229,7 @@ async function separate({ root, sources, parts, automatic = false, stereoWiener 
         const metrics=checkpoint?.metrics?.[outputs.length];
         const writer = await file.createSyncAccessHandle();
         outputs.push({
-          j, mode, id, guided:guided[j], writer, delta:0, originalEnergy:0, sampleEnergy:0,regions:[],...metrics,
+          j, mode, id, guided:guided[j], writer, delta:0, originalEnergy:0, sampleEnergy:0,regions:[],hintFrames:0,...metrics,
           peaks, overlap:new Float32Array(H*2),
           chunk:new Float32Array(BLOCK*2), weight:new Float64Array(width),
         });
@@ -284,6 +284,11 @@ async function separate({ root, sources, parts, automatic = false, stereoWiener 
         }
         spatial?.prepare(bins, energies, total);
         if(decision?.prepare(bins,energies,total,midi,previous) && pos>=0) overlaps++;
+        if (decision && pos>=0) {
+          for (const out of outputs) {
+            if (out.mode==='auto' && decision.used[out.j]) out.hintFrames+=Math.min(H,count-pos);
+          }
+        }
         previous.set(mix);
         for(const out of outputs) {
           if(out.mode!=='guide') writeFrame(out,bins,energies,total,denominator,midi,scratch,pos,rhythmShare,spatial,decision);
@@ -299,14 +304,14 @@ async function separate({ root, sources, parts, automatic = false, stereoWiener 
         for(const o of outputs) o.writer.flush();
         const slot=1-(checkpoint.slot || 0);
         if(start+count<frames) await writeFile(root,'boundary-'+slot,new Blob(stateArrays));
-        await saveState(root,{at:start+count,slot,review,metrics:outputs.map(({delta,originalEnergy,sampleEnergy,regions})=>({delta,originalEnergy,sampleEnergy,regions}))});
+        await saveState(root,{at:start+count,slot,review,metrics:outputs.map(({delta,originalEnergy,sampleEnergy,regions,hintFrames})=>({delta,originalEnergy,sampleEnergy,regions,hintFrames}))});
         checkpoint.slot=slot;
       }
       postMessage({ progress:(start+count)/frames });
     }
     for (const out of outputs) { out.writer.flush(); out.writer.close(); out.writer = null; }
-    return outputs.map(({ j, mode, id, peaks, delta, originalEnergy,sampleEnergy,regions }) => ({
-      j,mode,id,peaks,lag,correlation,frames,regions,review:j===0 && mode==='auto' ? review : undefined,
+    return outputs.map(({ j, mode, id, peaks, delta, originalEnergy,sampleEnergy,regions,hintFrames }) => ({
+      j,mode,id,peaks,lag,correlation,frames,regions,hintFrames,review:j===0 && mode==='auto' ? review : undefined,
       compareGain:sampleEnergy && originalEnergy ? Math.max(.5,Math.min(2,Math.sqrt(originalEnergy/sampleEnergy))) : 1,changeDb:originalEnergy ? 10*Math.log10(delta/originalEnergy) : null,
     }));
   } catch (err) {

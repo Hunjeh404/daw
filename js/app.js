@@ -116,7 +116,10 @@ try {
   const interrupted = sessionStorage.getItem(stageKey);
   if (interrupted) {
     sessionStorage.removeItem(stageKey);
-    guidedStatus('지난 분리가 중단된 단계 · ' + interrupted + '. 같은 원곡과 사용한 ZIP을 선택하면 이어서 분리합니다.');
+    const model=sessionStorage.getItem(stageKey+'-model');
+    if ([...$('guidedModel').options].some(o=>o.value===model)) $('guidedModel').value=model;
+    $('guidedReview').checked=sessionStorage.getItem(stageKey+'-review')==='true';
+    guidedStatus('지난 분리가 중단된 단계 · ' + interrupted + '. 같은 원곡과 사용한 ZIP·MIDI를 선택하면 이어서 분리합니다.');
     dialog.showModal();
   }
 } catch {}
@@ -144,6 +147,10 @@ async function loadGuided(ref,zip,midi=[]) {
   }
   for (const input of $('guidedForm').elements) input.disabled = input !== $('guidedClose');
   try {
+    try {
+      sessionStorage.setItem(stageKey+'-model',$('guidedModel').value);
+      sessionStorage.setItem(stageKey+'-review',String($('guidedReview').checked));
+    } catch {}
     reportSeparation('원곡 WAV 준비 중');
     await cleared; await engine.init(); engine.stop();
     if (zip) await importGuided(engine,ref,zip,reportSeparation,demixAbort.signal,midi,$('guidedReview').checked,$('guidedModel').value);
