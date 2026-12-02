@@ -2,7 +2,7 @@ import { measureGuideSum } from './guide-metrics.js';
 import { SR } from './engine.js';
 // 같은 설정을 실시간 재생과 파일 출력에 사용한다.
 import { slider, segmented, toggle, section } from './ui.js';
-import { server, statusOf, trackSource, canDereverb, dereverb, setDry, retryVoice, listModels, uploadModel, deleteModel, convertTrack } from './voice.js';
+import { server, statusOf, trackSource, canDereverb, dereverb, setDry, retryVoice, listModels, uploadModel, deleteModel, convertTrack, leadPart, backingParts } from './voice.js';
 
 export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed, voice }) {
   const top = document.getElementById('mixTop'), body = document.getElementById('mixBody');
@@ -131,10 +131,17 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
   function guideRows(t,card) {
     const part=E.guided.parts.find(p=>p.sid===t.home),parent=E.sources.get(t.home);
     if(!part || !parent?.variants) return;
-    const modes=[['guide','Suno 원본'],['auto','자동 보정'],['wav','원곡 재분리'],['repair','부분 보정'],['midi','MIDI 보조']].filter(([id])=>id==='guide' || parent.variants[id]);
+    const modes=[['guide','Suno 원본'],['auto','자동 보정'],['wav','원곡 재분리'],['repair','부분 보정'],['midi','MIDI 보조'],['leap','Leap Xe']].filter(([id])=>id==='guide' || parent.variants[id]);
     card.append(el('b','xh','스템 버전'),segmented(modes,t.mix.version || 'guide',v=>{
-      pushUndo();t.mix.version=v;E.updateSegs(t);changed();render();
+      pushUndo();const was=t.mix.version;t.mix.version=v;E.updateSegs(t);
+      // Leap Xe에는 코러스도 들어 있어 고르는 동안 코러스 트랙을 끈다. 직접 꺼 둔 트랙은 그대로 둔다
+      if((v==='leap')!==(was==='leap')) for(const b of backingParts(E).map(p=>E.tracks.find(x=>x.id===p.trackId)).filter(Boolean)) {
+        if(v==='leap' && !b.muted){b.muted=true;b.mix.leapMuted=true;}
+        else if(v!=='leap' && b.mix.leapMuted){b.muted=false;delete b.mix.leapMuted;}
+      }
+      changed();render();
     }));
+    if(part===leadPart(E) && !parent.variants.leap && statusOf(E.guided)) card.append(statusLine(E.guided,'Leap Xe · '));
     const auto=E.sources.get(parent.variants.auto),src=trackSource(E,t);
     if (part.midiStatus) {
       const usage=part.notes?.length && auto?.hintFrames!=null

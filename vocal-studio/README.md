@@ -6,10 +6,12 @@ DAW가 부르는 Modal 서버리스 GPU 서버입니다. 화면은 없고 DAW �
 ## 하는 일
 1. 잔향 제거: 보컬 트랙에서 리버브를 걷어냅니다 (Mel-Band RoFormer, audio-separator).
 2. 목소리 변환: 등록한 목소리 모델(.pth/.index)로 보컬을 바꿉니다 (Applio/RVC, RMVPE).
-3. 모델 관리: 모델 올리기·목록·지우기. 학습은 노트북의 Applio에서 하고 결과물만 올립니다.
+3. 원곡 보컬 분리: 원곡에서 보컬(리드+코러스)을 뽑아 리드 보컬 스템의 Leap Xe 버전으로 넣습니다 (BS-RoFormer Leap Xe, audio-separator).
+4. 모델 관리: 모델 올리기·목록·지우기. 학습은 노트북의 Applio에서 하고 결과물만 올립니다.
 
 ## API (헤더 X-App-Pin 필요)
 - POST /api/dereverb (file) → { job_id }
+- POST /api/vocals (file) → { job_id }
 - POST /api/convert (file, model_name, pitch_shift, index_rate, protect) → { job_id }
 - GET /api/jobs/{job_id} → { status: queued|running|done|failed, progress, message }
 - GET /api/jobs/{job_id}/audio → 결과 WAV

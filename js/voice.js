@@ -3,7 +3,7 @@ import { onsetLag } from './vocal-timing.js';
 import { SR, newClipId } from './engine.js';
 import { readWindow } from './pcm.js';
 import { Stats } from './stats.js';
-import { colorFor } from './cats.js';
+import { colorFor, category } from './cats.js';
 
 // 50ms 크기 분포 폭(dB). analysis.js의 젖음(14)·마름(24) 기준 사이에서 이보다 좁으면 잔향을 뺀다
 const WET_SPREAD = 19;
@@ -169,6 +169,7 @@ let running = null;
 export function autoVoice(E, changed) {
   if (running) { running.again = true; return running.p; }
   const job = { again: false };
+  ensureLeap(E, changed);
   job.p = (async () => {
     do {
       job.again = false;
@@ -212,7 +213,40 @@ export function retryVoice(E, changed) {
     const s = status.get(src);
     if (s && (s.state === 'err' || s.state === 'off')) status.delete(src);
   }
+  const s = E.guided && status.get(E.guided);
+  if (s && (s.state === 'err' || s.state === 'off')) status.delete(E.guided);
   return autoVoice(E, changed);
+}
+
+// 원곡에서 Leap Xe로 뽑은 보컬을 리드 보컬 스템의 'leap' 버전으로 붙인다. 상태는 E.guided에 둔다
+export const leadPart = (E) => E.guided?.parts.find((p) => category(p.label) === 'vocal') || null;
+export const backingParts = (E) => E.guided?.parts.filter((p) => category(p.label) === 'backing') || [];
+async function ensureLeap(E, changed) {
+  const g = E.guided, part = leadPart(E), parent = part && E.sources.get(part.sid), ref = g && E.sources.get(g.reference);
+  if (!part || E.guidedPending || !parent?.variants || parent.variants.leap || !ref || ref.missing) return;
+  if (status.get(g) && status.get(g).state !== 'off') return;
+  const say = (state, msg) => { status.set(g, { state, msg }); changed(); };
+  const shape = { frames: ref.frames, ch: 2 };
+  try {
+    let src = null;
+    const take = g.leap && await cachedTake(E, g.leap.key, shape);
+    if (take) {
+      src = { sid: crypto.randomUUID(), name: parent.name + ' · Leap Xe', frames: shape.frames, ch: 2, missing: false, derived: true, ...take };
+      E.sources.set(src.sid, src); E.srcIdx.set(src.idx, src);
+    } else {
+      if (!server.url) { say('off', '목소리 서버 주소를 넣으면 원곡에서 Leap Xe 보컬을 받습니다.'); return; }
+      say('run', '원곡 보내는 중');
+      const { out, gain } = await runJob('/api/vocals', ref, null, (m) => say('run', m));
+      if (E.guided !== g) return;
+      src = await E.addBuffer(parent.name + ' · Leap Xe', await fitBuffer(E, out, shape, gain), { float: true, derived: true });
+      g.leap = { key: await saveTake(src) };
+    }
+    if (E.guided !== g) return;
+    parent.variants.leap = src.sid;
+    for (const t of E.tracks) if (t.home === part.sid) E.updateSegs(t);
+    E.applyAll();
+    say('done', '스템 버전에서 Leap Xe를 고를 수 있습니다.');
+  } catch (err) { say('err', err.message); }
 }
 
 function phrase(E,t,src) {

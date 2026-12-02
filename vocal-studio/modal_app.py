@@ -11,8 +11,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 APPLIO_REV = "b04a24baec709cbfac1e4bb9e960dde730906b62"
+LEAP_REV = "main"
+LEAP_DIR = "/opt/leap"
 
-# DAW(GitHub Pages)에서 부르는 서버. 잔향 제거와 목소리 변환(RVC)만 한다.
+# DAW(GitHub Pages)에서 부르는 서버. 잔향 제거, 원곡 보컬 분리(Leap Xe), 목소리 변환(RVC)을 한다.
 DAW_ORIGINS = ["https://hunjeh404.github.io"]
 
 image = (
@@ -37,6 +39,12 @@ image = (
         "cd /opt/external/Applio && python -m venv .venv && .venv/bin/pip install -r requirements-engine.txt",
         "cd /opt/external/Applio && .venv/bin/python core.py infer --help && .venv/bin/python core.py prerequisites --no-pretraineds-hifigan --models --no-exe",
         "cd /opt/external/Applio && test -s rvc/models/predictors/rmvpe.pt && test -s rvc/models/embedders/contentvec/pytorch_model.bin && test -s rvc/models/embedders/contentvec/config.json",
+    )
+    .run_commands(
+        f"mkdir -p {LEAP_DIR}",
+        f"wget -q -O {LEAP_DIR}/bs_roformer_leap_xe_voc.ckpt https://huggingface.co/pcunwa/BS-Roformer-Leap/resolve/{LEAP_REV}/Xe/bs_leap_xe_voc.ckpt",
+        f"wget -q -O {LEAP_DIR}/bs_roformer_leap_xe_voc.yaml https://huggingface.co/pcunwa/BS-Roformer-Leap/resolve/{LEAP_REV}/Xe/leap_xe_config_voc.yaml",
+        f"test -s {LEAP_DIR}/bs_roformer_leap_xe_voc.ckpt && test -s {LEAP_DIR}/bs_roformer_leap_xe_voc.yaml",
     )
     .add_local_dir("pipeline", remote_path="/root/pipeline")
 )
@@ -90,6 +98,24 @@ def worker_dereverb(job_id: str, in_wav: str):
         _set_job(job_id, "done", 100, "잔향 제거 완료")
     except Exception as e:
         _set_job(job_id, "failed", 0, f"잔향 제거 오류: {e}")
+
+
+@app.function(gpu="L4", volumes={"/data": vol}, timeout=1200)
+def worker_vocals(job_id: str, in_wav: str):
+    import shutil
+
+    from pipeline.neural_bridges import extract_vocals
+
+    job_dir = JOBS_DIR / job_id
+    try:
+        vol.reload()
+        _set_job(job_id, "running", 30, "원곡에서 보컬 분리 중")
+        vocals = extract_vocals(in_wav, work_dir=str(job_dir / "sep"), model_dir=LEAP_DIR)
+        shutil.copy2(vocals, job_dir / "result.wav")
+        vol.commit()
+        _set_job(job_id, "done", 100, "보컬 분리 완료")
+    except Exception as e:
+        _set_job(job_id, "failed", 0, f"보컬 분리 오류: {e}")
 
 
 @app.function(gpu="L4", volumes={"/data": vol}, timeout=1200)
@@ -176,6 +202,14 @@ async def start_dereverb(file: UploadFile = File(...)):
     job_id, in_path = await _save_input(file)
     _set_job(job_id, "queued", 5, "GPU 깨우는 중")
     worker_dereverb.spawn(job_id, str(in_path))
+    return {"job_id": job_id}
+
+
+@web.post("/api/vocals", dependencies=[Depends(verify_pin)])
+async def start_vocals(file: UploadFile = File(...)):
+    job_id, in_path = await _save_input(file)
+    _set_job(job_id, "queued", 5, "GPU 깨우는 중")
+    worker_vocals.spawn(job_id, str(in_path))
     return {"job_id": job_id}
 
 
