@@ -188,7 +188,7 @@ async function retryGuided() {
 async function loadFiles(files, relink) {
   if (!files.length || loading || busy) return;
   const ref = files.find(f => /\.wav$/i.test(f.name)), zip = files.find(f => /\.zip$/i.test(f.name));
-  if (files.length === 1 && ref && !relink && !engine.tracks.length && !engine.guided) return loadGuided(ref);
+  if (files.length === 1 && ref && !relink && !engine.tracks.length && !engine.guided) { flash('원곡 WAV와 스템 ZIP을 함께 선택하세요.'); return; }
   if (!relink && !engine.tracks.length && ref && zip && files.every(f=>f===ref || f===zip || /\.midi?$/i.test(f.name))) return loadGuided(ref,zip,files.filter(f=>f!==ref && f!==zip));
   await cleared;
   await engine.init();
