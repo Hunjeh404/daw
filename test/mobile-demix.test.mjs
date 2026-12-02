@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { preferredModel, mobileModel, desktopModel } from '../js/demix-models.js';
 import { demucsSpectrum, addDemucsSpectrum, mobileLength } from '../js/demucs-mobile.js';
 
-test('mobile and low-memory devices use the short 6-source model', () => {
+test('every device uses the PC model unless the low-memory model is chosen', () => {
   for (const device of [{userAgent:'Android'}, {userAgentData:{mobile:true}},
-    {platform:'MacIntel',maxTouchPoints:5}, {deviceMemory:4}])
-    assert.equal(preferredModel(device),mobileModel);
-  assert.equal(preferredModel({userAgent:'Linux x86_64',deviceMemory:8}),desktopModel);
+    {platform:'MacIntel',maxTouchPoints:5}, {deviceMemory:4}, {userAgent:'Linux x86_64',deviceMemory:8}])
+    assert.equal(preferredModel(device,'auto'),desktopModel);
+  assert.equal(preferredModel({userAgent:'Android'},mobileModel),mobileModel);
 });
 
 test('Demucs complex spectrum reconstructs both channels at sample alignment', () => {
