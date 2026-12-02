@@ -137,8 +137,7 @@ $('guidedForm').onsubmit = e => {
 };
 
 async function loadGuided(ref,zip,midi=[]) {
-  if(midi.length && !zip) {guidedStatus('악기별 MIDI를 사용하려면 스템 ZIP을 선택하세요.');return;}
-  if (loading || busy || !ref) return;
+  if (loading || busy || !ref || !zip) return;
   loading = engine.loading = true;
   {
     demixAbort = new AbortController();
@@ -153,11 +152,7 @@ async function loadGuided(ref,zip,midi=[]) {
     } catch {}
     reportSeparation('원곡 WAV 준비 중');
     await cleared; await engine.init(); engine.stop();
-    if (zip) await importGuided(engine,ref,zip,reportSeparation,demixAbort.signal,midi,$('guidedReview').checked,$('guidedModel').value);
-    else {
-      const { importDemix } = await import('./demix.js');
-      await importDemix(engine,ref,reportSeparation,demixAbort.signal,$('guidedModel').value);
-    }
+    await importGuided(engine,ref,zip,reportSeparation,demixAbort.signal,midi,$('guidedReview').checked,$('guidedModel').value);
     for (const t of engine.tracks) renderTrack(t);
     orderRows(); fitZoom(); afterChange(); renderCompare(); paintRelink();
     loading = engine.loading = false; refreshTabs();
@@ -772,7 +767,7 @@ $('aDelTrack').onclick = async () => {
   if (sel && sel.t === t) sel = null;
   curT = null;
   if (wasRef && engine.mode === 'ref') engine.mode = 'apply';
-  if (!engine.tracks.length) tracksEl.innerHTML = '<div class="empty stick">원곡 WAV 하나를 불러오면 보컬과 악기 6개 트랙으로 나눕니다.</div>';
+  if (!engine.tracks.length) tracksEl.innerHTML = '<div class="empty stick">원곡 WAV와 스템 ZIP을 함께 불러오면 스템별 트랙으로 나눕니다.</div>';
   mix.select(null);
   engine.applyAll();
   afterChange(); renderCompare(); paintRelink(); refreshTabs();
@@ -836,7 +831,7 @@ async function clearAllUI() {
   await cleared;
   await engine.init();
   await engine.clearAll();
-  tracksEl.innerHTML = '<div class="empty stick">원곡 WAV 하나를 불러오면 보컬과 악기 6개 트랙으로 나눕니다.</div>';
+  tracksEl.innerHTML = '<div class="empty stick">원곡 WAV와 스템 ZIP을 함께 불러오면 스템별 트랙으로 나눕니다.</div>';
   sel = null; curT = null; clipBoard = null; undoStack = []; redoStack = []; updateUndoBtns();
   mix.select(null);
   updatePlayBtn(); renderPanel(); renderCompare(); paintRelink(); layout(); refreshTabs();
