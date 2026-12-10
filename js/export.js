@@ -28,7 +28,9 @@ export async function exportAudio(E, opt, onProgress) {
   const a = Math.max(0, opt.range?.a ?? 0), b = Math.min(E.duration, opt.range?.b ?? E.duration);
   const tail = Math.max(0, Math.round(opt.range?.tail || 0));
   const dur = b - a + tail;
-  const range = { a, b, fi: opt.range?.fi || 0, fo: opt.range?.fo || 0 };
+  // 구간 앞뒤에서 소리가 끊기면 '띡' 하고 튀므로 페이드를 정하지 않았어도 10ms는 항상 넣는다
+  const edge = Math.round(0.01 * 44100);
+  const range = { a, b, fi: Math.max(edge, opt.range?.fi || 0), fo: Math.max(edge, opt.range?.fo || 0) };
   const renderFile = (w, only, mm, progress) => renderRange(E, a, b, (L, R, c0) => {
     if (!tail) fadeBuffer(L, R, c0, range);
     return w.push(L, R);
