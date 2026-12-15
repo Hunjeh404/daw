@@ -201,6 +201,7 @@
   .vlist { display:flex; flex-direction:column; gap:8px; }
   .vlist .xh { margin-top:8px; }
 </style>
+<link rel="stylesheet" href="replay.css">
 </head>
 <body>
 <header>
@@ -215,6 +216,7 @@
     <button id="redo" aria-label="다시 하기" disabled><i class="ic ic-arrow-forward-up"></i></button>
     <button id="addTrack"><i class="ic ic-plus"></i>빈 트랙</button>
     <button id="guidedLoad">스템 분리</button>
+    <button id="openReplay" aria-label="가상악기 재연주">재연주</button>
     <div class="sp"></div>
     <button id="zout" aria-label="축소"><i class="ic ic-zoom-out"></i></button>
     <button id="zin" aria-label="확대"><i class="ic ic-zoom-in"></i></button>
@@ -281,6 +283,71 @@
   <p id="guidedStatus" role="status"></p>
   <div><button id="guidedStart" type="submit">분리 시작</button> <button id="guidedClose" type="button">닫기</button></div>
 </form></dialog>
+<dialog id="replay" aria-labelledby="rpTitle">
+  <div class="rp-top">
+    <svg width="28" height="24" viewBox="0 0 28 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1" y="2" width="26" height="20" rx="3"/><path d="M7.5 2v20M14 2v20M20.5 2v20"/><path d="M7.5 2v12M20.5 2v12" stroke-width="4"/></svg>
+    <h2 id="rpTitle">가상악기 재연주</h2>
+    <button id="rpClose" aria-label="닫기"><i class="ic ic-x"></i></button>
+  </div>
+  <div class="rp-scroll">
+    <fieldset id="rpSetup">
+      <input type="file" multiple id="rpFiles" accept=".wav,.mid,.midi,.zip" hidden>
+      <div id="rpDrop">
+        <button id="rpPick"><i class="ic ic-folder-open"></i>파일 선택</button>
+        <span>스템과 MIDI 불러오기<small>WAV · MID · ZIP  /  기기에서 처리</small></span>
+        <button id="rpClear" hidden>비우기</button>
+      </div>
+      <div class="rp-grid">
+        <label>원본 스템<select id="rpStem"></select></label>
+        <label>연주 데이터<select id="rpMidi"></select></label>
+      </div>
+      <div class="rp-voice" role="group" aria-label="가상악기 선택">
+        <button id="rpKeys" aria-pressed="true">Rhodes</button>
+        <button id="rpBass" aria-pressed="false">업라이트 베이스</button>
+      </div>
+      <div class="rp-grid">
+        <label>연주 보정 <output id="rpStrengthVal">70%</output><input id="rpStrength" type="range" min="0" max="100" value="70"></label>
+        <label>음색 밝기 <output id="rpToneVal">48%</output><input id="rpTone" type="range" min="0" max="100" value="48"></label>
+      </div>
+      <label id="rpMonoBox" hidden><input type="checkbox" id="rpMono" checked> 베이스 단음 연주 · 겹친 옥타브와 짧은 중복음 정리</label>
+      <details id="rpFine"><summary>타이밍과 음정</summary>
+        <label>MIDI 시작 위치 <input type="number" id="rpOffset" min="-60000" max="60000" step="1" value="0"> ms</label>
+        <small>0이면 자동 정렬합니다. 원래 타이밍과 강약을 유지하려면 연주 보정도 0%로 두세요.</small>
+        <label><input id="rpSuppress" type="checkbox" checked> 스템의 미세한 잔음 제외 (연주 보정 시)</label>
+        <label><input id="rpCorrect" type="checkbox"> 베이스 단음의 음정 보정 허용 (최대 두 반음)</label>
+      </details>
+      <button id="rpRun" class="rp-primary" disabled>재연주 만들기</button>
+    </fieldset>
+    <div id="rpStatus" role="status"></div>
+    <section id="rpResult" hidden>
+      <div class="rp-audition">
+        <button id="rpPlay">재생</button>
+        <div class="rp-voice" aria-label="비교 듣기" role="group">
+          <button id="rpOriginal" aria-pressed="false">A 원본</button>
+          <button id="rpTake" aria-pressed="true">B 재연주</button>
+        </div>
+        <span id="rpClock"></span>
+      </div>
+      <div id="rpWave">
+        <canvas id="rpCanvas" height="148" width="1240"></canvas>
+        <i id="rpCursor"></i>
+        <input id="rpSeek" type="range" aria-label="재연주 재생 위치" min="0" max="1" step=".001" value="0">
+      </div>
+      <details id="rpReview"><summary></summary><div id="rpMarks"></div></details>
+      <label id="rpMuteBox"><input type="checkbox" checked id="rpMute"> 원본 트랙 음소거</label>
+      <div class="rp-actions">
+        <button id="rpSaveMidi">보정 MIDI</button>
+        <button id="rpSaveWav">WAV 32bit</button>
+        <button class="rp-primary" id="rpAdd">트랙에 추가</button>
+      </div>
+    </section>
+    <details id="rpHost"><summary>PC에 설치한 VST3 악기로 연주하기</summary>
+      <p>보정 MIDI를 저장하고 PC 렌더러에서 MIDI와 가상악기를 선택하세요. 악기 창에서 프리셋을 고른 뒤 창을 닫으면 WAV를 만듭니다.</p>
+      <a href="replay-studio/render_vst.py" download>PC 렌더러 받기</a>
+      <a href="https://github.com/Hunjeh404/daw/tree/main/replay-studio" target="_blank" rel="noopener">설치와 사용법</a>
+    </details>
+  </div>
+</dialog>
 <input id="file" type="file" multiple hidden>
 <input id="relinkFile" type="file" multiple hidden>
 <input id="projFile" type="file" hidden>

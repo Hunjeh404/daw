@@ -10,6 +10,8 @@ import { importGuided, rebuildGuided } from './guided.js';
 import { detectTones } from './fixedtone.js';
 import { measureSpread } from './mixgraph.js';
 import { readWindow } from './pcm.js';
+import { renderReplay } from './replay-render.js';
+import { initReplay } from './replay-ui.js';
 import { renderMidi } from './instrument.js';
 import { autoVoice } from './voice.js';
 
@@ -208,7 +210,7 @@ async function loadFiles(files, relink) {
       jobs.push({ name: baseName(f.name), wav: /\.wav$/i.test(f.name), get: () => f });
     }
   }
-  if (!jobs.length) { flash('WAV 또는 MP3가 필요합니다. MIDI는 원곡 재분리에서 스템과 함께 사용합니다.'); return; }
+  if (!jobs.length) { flash('WAV 또는 MP3가 필요합니다. 악기별 WAV와 MIDI는 재연주에서 불러오세요.'); return; }
   // 같은 이름이 여러 번 들어 있으면 (zip 안에 WAV·MP3가 함께 있거나 폴더가 겹칠 때) 하나만, WAV를 먼저
   {
     const pick = new Map();
@@ -285,8 +287,11 @@ async function bakeMidiHoles() {
   for (const h of holes) {
     try {
       sub(`미디 소리 만드는 중: ${h.name}`);
-      const r = await renderMidi(engine.ctx, h.midi.bytes, h.midi.kind, h.midi.kit, SR);
-      engine.fillSource(h, await engine.addBuffer(h.name, r.buf));
+      const replay = h.midi.kind === 'replay';
+      const r = replay
+        ? await renderReplay(engine.ctx, { bytes:h.midi.bytes, options:h.midi.kit, frames:h.frames })
+        : await renderMidi(engine.ctx, h.midi.bytes, h.midi.kind, h.midi.kit, SR);
+      engine.fillSource(h, await engine.addBuffer(h.name, r.buf, { float:replay }));
     } catch (err) { flash(`${h.name}: 미디 소리를 만들지 못했습니다 (${err.message})`); }
   }
   loading = false; engine.loading = false; refreshTabs();
@@ -813,6 +818,15 @@ $('loop').onclick = async () => {
 };
 engine.onEnd = () => { updatePlayBtn(); redraw(); };
 
+const replayPanel = initReplay({
+  engine, cleared, pushUndo, updatePlayBtn, flash,
+  isBusy:()=>loading || busy || engine.loading,
+  added(t) {
+    renderTrack(t); orderRows(); fitZoom(); afterChange();
+    paintRelink(); renderCompare(); refreshTabs(); showStats();
+  },
+});
+
 // ---------- 믹싱 탭 ----------
 const mix = initMix({
   engine, pushUndo, rescanFixed: () => refreshTabs(),
@@ -830,6 +844,7 @@ const exp = initExport({ engine, flash, sub, setBusy: (b) => { busy = b; if (!b)
 async function clearAllUI() {
   await cleared;
   await engine.init();
+  replayPanel.reset();
   await engine.clearAll();
   tracksEl.innerHTML = '<div class="empty stick">원곡 WAV와 스템 ZIP을 함께 불러오면 스템별 트랙으로 나눕니다.</div>';
   sel = null; curT = null; clipBoard = null; undoStack = []; redoStack = []; updateUndoBtns();

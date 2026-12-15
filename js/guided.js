@@ -148,14 +148,22 @@ export async function importGuided(E, reference, zip, status, signal, extraMidi=
       const s = await E.addSource(name, await readEntryBlob(zip, entry), { float: true },signal);
       created.push(s);
       const part = { sid: s.sid, trackId: crypto.randomUUID(), version: 'auto', label };
-      const eligible=['bass','drums','perc'].includes(cat), candidates=matches[j];
+      const eligible=['bass','drums','perc','keys'].includes(cat), candidates=matches[j];
       part.midiStatus=!eligible ? '보조 대상 아님' : !candidates.length ? '매칭 없음' : '중복 후보 · 제외';
       if(eligible && candidates.length===1 && matches.filter(m=>m.includes(candidates[0])).length===1) {
         try {
-          const midi = parseMidi(new Uint8Array(await candidates[0].read()));
+          const bytes = new Uint8Array(await candidates[0].read());
+          const midi = parseMidi(bytes);
+          // Keep the complete SMF for replay. The source-separation worker
+          // still uses rhythm instruments only.
+          if (cat==='keys' || cat==='bass') {
+            let binary='';
+            for (let k=0;k<bytes.length;k+=8192) binary+=String.fromCharCode(...bytes.subarray(k,k+8192));
+            part.replayMidi={ name:stemName(candidates[0].name)+'.mid', b64:btoa(binary) };
+          }
           const duration = ref.frames / E.ctx.sampleRate;
           part.notes = midi.notes.filter(n => n.t >= 0 && n.t < duration && n.end > n.t)
-            .map(({ t, end, note }) => ({ t, end, note }));
+            .map(({ t, end, note, vel, ch }) => ({ t, end, note, vel, ch }));
           part.kind=cat;
           part.midiStatus=stemName(candidates[0].name)+' · 유효 노트 '+part.notes.length+'개';
         } catch {

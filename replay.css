@@ -1,0 +1,71 @@
+#openReplay { color:var(--accent); border-color:#785f39; }
+#tab-edit > .tools button { white-space:nowrap; }
+@media (max-width:480px) {
+  #tab-edit > .tools { gap:4px; padding-inline:6px; }
+  #tab-edit > .tools button { padding:0 6px; min-width:35px; font-size:13px; }
+  #addTrack i { display:none; }
+}
+@media (max-width:359px) {
+  #tab-edit > .tools { flex-wrap:wrap; }
+  #tab-edit > .tools button { min-width:30px; padding-inline:4px; font-size:12px; }
+}
+#replay { width:min(660px,96vw); margin:auto; padding:0; background:#191c21; color:var(--text); border:1px solid #41444a; border-radius:16px; box-shadow:0 24px 90px #0007; color-scheme:dark; overflow:hidden; max-height:95dvh; }
+#replay::backdrop { background:#05070bd6; }
+#replay [hidden] { display:none; }
+#replay button { cursor:pointer; font-size:14px; height:40px; font-weight:550; }
+#replay button:disabled { cursor:default; }
+#replay button:not(:disabled):hover { border-color:#8d959f; }
+#replay :focus-visible { outline:2px solid #f1bc6f; outline-offset:2px; }
+.rp-top,.rp-audition,.rp-actions,#rpDrop,.rp-voice { display:flex; align-items:center; gap:10px; }
+.rp-top { padding:10px 16px 10px 20px; border-bottom:1px solid #363941; color:var(--accent); }
+.rp-top h2 { color:var(--text); font-size:18px; margin:0; flex:1; }
+#rpClose { border:0; background:none; }
+.rp-scroll { padding:18px 20px; overflow:auto; max-height:calc(95dvh - 62px); overscroll-behavior:contain; }
+#rpSetup { min-width:0; display:grid; gap:16px; border:0; padding:0; margin:0; grid-template-columns:minmax(0,1fr); }
+#rpDrop { border:1px dashed #575e68; background:#15171b; padding:13px; border-radius:10px; font-size:14px; gap:14px; }
+#rpDrop.over { border-color:var(--accent); }
+#rpDrop button { flex:none; }
+#rpDrop span { flex:1; word-break:keep-all; }
+#rpClear { color:#c5cbd2; background:none; border:none; padding:0; }
+#replay small { display:block; color:#a5abb6; margin-top:4px; font-size:12px; }
+.rp-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; }
+#replay label, #replay details { color:#bec4cf; font-size:13px; }
+#replay select,#rpOffset { width:100%; display:block; margin-top:6px; height:40px; padding:0 8px; background:#111317; color:var(--text); border:1px solid #383d45; border-radius:7px; font:inherit; }
+#replay input { accent-color:var(--accent); }
+#replay output { float:right; font-variant-numeric:tabular-nums; color:var(--accent); }
+#replay input[type=range] { width:100%; margin:3px 0 0; display:block; height:25px; cursor:pointer; }
+.rp-voice { gap:4px; padding:4px; background:#101216; border-radius:10px; }
+.rp-voice button { flex:1; background:transparent; color:#a4acb8; border:1px solid transparent; white-space:nowrap; }
+.rp-voice button[aria-pressed=true] { background:#49351f; color:#ffc56d; border-color:#986b35; }
+#replay summary { cursor:pointer; }
+#rpOffset { display:inline-block; width:95px; margin:0 4px; }
+#replay details label,#rpMuteBox { display:block; margin:10px 0; }
+#replay .rp-primary { background:#f0ac49; color:#181513; font-weight:700; border:0; }
+#replay .rp-primary:not(:disabled):hover { background:#ffc875; }
+#rpStatus { color:#cbd1da; font-size:13px; line-height:1.7; font-variant-numeric:tabular-nums; word-break:keep-all; }
+#rpStatus:not(:empty) { margin:14px 0; }
+#rpStatus.error { color:#ff9f8d; }
+#rpWave { position:relative; margin:10px 0; border-radius:6px; overflow:hidden; }
+#rpWave canvas { width:100%; display:block; height:76px; background:#111317; }
+#rpWave #rpSeek { position:absolute; inset:0; margin:0; height:100%; opacity:0; }
+#rpWave:focus-within { outline:1px solid #f0ac49; }
+#rpCursor { position:absolute; top:0; bottom:0; left:0; width:2px; background:white; }
+#rpClock { margin-left:auto; font-variant-numeric:tabular-nums; font-size:13px; }
+#rpMarks { max-height:120px; overflow:auto; margin-top:8px; }
+#rpMarks button { width:100%; justify-content:flex-start; font-size:13px; margin:2px 0; }
+.rp-actions { margin-top:14px; }
+.rp-actions button { flex:1; }
+#rpHost { padding-top:14px; border-top:1px solid #373b40; margin-top:16px; }
+#rpHost a { display:inline-block; margin-right:15px; color:#ffc56d; }
+@media (max-width:520px) {
+  .rp-scroll { padding:13px; }
+  #rpDrop { padding:9px; gap:8px; font-size:12px; }
+  #rpDrop small { font-size:11px; }
+  #replay button { font-size:13px; padding:0 8px; }
+  #rpSetup { gap:12px; }
+  .rp-grid,.rp-actions,.rp-audition { gap:7px; }
+  #rpClock { font-size:11px; white-space:nowrap; }
+  .rp-actions button { padding-inline:3px; white-space:nowrap; }
+  #rpDrop i { display:none; }
+}
+@media(max-width:360px) { .rp-audition { flex-wrap:wrap; } }
