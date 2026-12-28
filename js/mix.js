@@ -4,7 +4,7 @@ import { SR } from './engine.js';
 import { slider, segmented, toggle, section } from './ui.js';
 import { server, statusOf, trackSource, canDereverb, dereverb, setDry, retryVoice, listModels, uploadModel, deleteModel, convertTrack, leadPart, backingParts } from './voice.js';
 
-export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed, voice }) {
+export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed, played, voice }) {
   const top = document.getElementById('mixTop'), body = document.getElementById('mixBody');
   let selected = null;
 
@@ -141,7 +141,12 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
       }
       changed();render();
     }));
-    if(part===leadPart(E) && !parent.variants.leap && statusOf(E.guided)) card.append(statusLine(E.guided,'Leap Xe · '));
+    const leap=part===leadPart(E) && !parent.variants.leap && statusOf(E.guided);
+    if(leap) {
+      const row=el('div','row'),line=statusLine(E.guided,'Leap Xe · ');line.classList.add('grow');row.append(line);
+      if(leap.state==='err' && server.url) {const b=el('button',null,'다시 시도');b.onclick=runVoice;row.append(b);}
+      card.append(row);
+    }
     const auto=E.sources.get(parent.variants.auto),src=trackSource(E,t);
     if (part.midiStatus) {
       const usage=part.notes?.length && auto?.hintFrames!=null
@@ -170,6 +175,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
         if(!c) return;
         const start=c.start+Math.max(0,a-c.src),end=c.start+Math.min(c.len,b-c.src);
         await E.setLoop(true,start,end);await E.seek(start);if(!E.playing) await E.play();
+        played();
       };
       row.append(play);
       if(t.mix.version==='auto') {
@@ -245,7 +251,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
   // ---------- 목소리 서버: 잔향 제거 상태, 보컬 교체 ----------
   const shown = new Map();           // 상태 글자 요소 → { src, state }
   let models = null, modelsErr = '', modelsBusy = false;
-  const pitchOf = new Map(), modelOf = new Map(), converting = new Map();
+  const pitchOf = new Map(), modelOf = new Map(), converting = new Map(), msgOf = new Map();
   const vocalish = (t) => (t.cat === 'vocal' || t.cat === 'backing') && !t.mix.ref;
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
   const runVoice = () => retryVoice(E, voicePaint);
@@ -331,14 +337,14 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
     }));
     const go = el('button', 'xgo', '새 트랙으로 바꾸기');
     const msg = el('div', 'note', converting.get(t.id) || '원래 트랙은 남기고 음소거합니다. 4분 곡 기준 몇 분 걸립니다.');
+    msgOf.set(t.id, msg);
     go.disabled = converting.has(t.id) || !src || src.missing || ['measure', 'run'].includes(statusOf(src)?.state);
     go.onclick = async () => {
       const model = modelOf.get(t.id), pitch = pitchOf.get(t.id) || 0;
       converting.set(t.id, '보내는 중'); render();
-      const say = (m) => { converting.set(t.id, m); msg.textContent = m; };
+      const say = (m) => { converting.set(t.id, m); msgOf.get(t.id).textContent = m; };   // 화면을 다시 그리면 글자 칸도 새것이 된다
       try {
-        pushUndo();
-        const nt = await convertTrack(E,t,model,pitch,say,models.find(m=>m.name===model)?.revision);
+        const nt = await convertTrack(E,t,model,pitch,say,models.find(m=>m.name===model)?.revision,pushUndo);
         converting.delete(t.id);
         selected = nt;
         voice.addTrack(nt);
@@ -358,7 +364,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
 
   // 상태 글자만 바꾸고, 상태 자체가 바뀌었으면 (입력 중이 아닐 때) 다시 그린다
   function voicePaint() {
-    onChange();
+    voice.redraw();
     let redraw = false;
     for (const [n, v] of shown) {
       if (!n.isConnected) { shown.delete(n); continue; }

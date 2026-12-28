@@ -16,7 +16,8 @@ async function tx(mode, fn) {
     const t = d.transaction(STORE, mode);
     const req = fn(t.objectStore(STORE));
     t.oncomplete = () => { ok(req && req.result); d.close(); };
-    t.onerror = () => { fail(t.error); d.close(); };
+    // 저장공간 부족은 error 없이 abort만 오고 설명도 비어 있다
+    t.onabort = () => { fail(t.error?.name === 'QuotaExceededError' ? new Error('브라우저 저장공간이 부족합니다') : t.error); d.close(); };
   });
 }
 export const listProjects = async () => ((await tx('readonly', (s) => s.getAll())) || [])
@@ -82,11 +83,12 @@ export function applyProject(E, p0) {
     });
     E.updateSegs(t);
   }
+  const full = E.duration / 44100;   // 내보내기 끝이 곡 끝으로 저장됐는지 알아보는 데 쓴다
   Object.assign(E.mm, structuredClone(p.mm));
   E.mode = p.mode === 'ref' && E.hasRef ? 'ref' : 'apply';
   E.loop = { ...p.loop };
   E.ana = { ...p.ana };
-  if (E.exp) Object.assign(E.exp, { ...p.exp, stemOff:new Set(p.exp?.stemOff ?? p.exp?.off ?? []), off:new Set(p.exp?.off || []), b: p.exp?.b ?? null, tail: p.exp?.tail ?? 1, tailAuto: p.exp?.tailAuto ?? true });
+  if (E.exp) Object.assign(E.exp, { ...p.exp, stemOff:new Set(p.exp?.stemOff ?? p.exp?.off ?? []), off:new Set(p.exp?.off || []), b: p.exp?.b ?? null, full, tail: p.exp?.tail ?? 1, tailAuto: p.exp?.tailAuto ?? true });
   if (E.meta) {
     const m = p.meta || {};
     let art = null;

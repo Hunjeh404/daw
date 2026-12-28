@@ -1,6 +1,6 @@
 import { publishReviewed } from './guide-review.js';
 // 원곡과 가이드 스템은 항상 보존하고, 다시 만들 수 있는 분리 파일만 별도 보관한다.
-import { withCheckpoint,copyOutput } from './checkpoint.js';
+import { withCheckpoint,copyOutput,clearStopped,withRoom } from './checkpoint.js';
 import { preferredModel } from './demix-models.js';
 import { listZip, readEntry, readEntryBlob } from './zip.js';
 import { parseMidi } from './midi.js';
@@ -135,17 +135,18 @@ export async function importGuided(E, reference, zip, status, signal, extraMidi=
   let stage = false;
   try {
     status('원곡 WAV 읽는 중');
-    const ref = await E.addSource(stemName(reference.name), reference, { float: true },signal);
+    const ref = await withRoom(() => E.addSource(stemName(reference.name), reference, { float: true },signal));
     created.push(ref);
     const required = ref.frames * 8 * wavs.length;
-    const quota = await navigator.storage.estimate();
-    if (quota.quota && quota.quota - quota.usage < required) {
+    const short = async () => { const { quota, usage } = await navigator.storage.estimate(); return quota && quota - usage < required; };
+    if (await short()) await clearStopped();
+    if (await short()) {
       throw Error('이 곡을 처리하려면 브라우저 저장공간 약 ' + ((required + ref.file.size)/1e9).toFixed(1) + ' GB가 필요합니다. 공간을 확보하거나 더 짧은 구간을 선택하세요.');
     }
     for (const [j, entry] of wavs.entries()) {
       const name = names[j], label = shortName(name), cat = category(label);
       status('가이드 스템 ' + (j+1) + '/' + wavs.length + ' · ' + label);
-      const s = await E.addSource(name, await readEntryBlob(zip, entry), { float: true },signal);
+      const s = await withRoom(async () => E.addSource(name, await readEntryBlob(zip, entry), { float: true },signal));
       created.push(s);
       const part = { sid: s.sid, trackId: crypto.randomUUID(), version: 'auto', label };
       const eligible=['bass','drums','perc','keys'].includes(cat), candidates=matches[j];

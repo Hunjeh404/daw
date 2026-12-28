@@ -7,6 +7,7 @@ import { initExport } from './exportui.js';
 import { initProjects } from './projectui.js';
 import { matchSource } from './project.js';
 import { importGuided, rebuildGuided } from './guided.js';
+import { withRoom } from './checkpoint.js';
 import { detectTones } from './fixedtone.js';
 import { measureSpread } from './mixgraph.js';
 import { readWindow } from './pcm.js';
@@ -62,10 +63,12 @@ function restore(s) {
   engine.tracks.forEach((t) => {
     const x = s.tracks.find((y) => y.id === t.id);
     if (!x) { t.clips = []; engine.updateSegs(t); return; }   // 그 뒤에 만든 빈 트랙
-    Object.assign(t,{ clips: x.clips.map((c) => ({ ...c })), xfade: x.xfade, volumeDb: x.volumeDb, muted: x.muted, solo: x.solo, mix: structuredClone(x.mix) });
+    Object.assign(t,{ clips: x.clips.map((c) => ({ ...c })), xfade: x.xfade, volumeDb: x.volumeDb, muted: x.muted, solo: x.solo, mix: { ...structuredClone(x.mix), voiceDry: t.mix.voiceDry } });   // 잔향 제거는 되돌리지 않으므로 지금 것을 남긴다
   });
   for (const t of engine.tracks) engine.updateSegs(t);
+  const fixed = engine.mm.fixed;
   engine.mm = structuredClone(s.mm);
+  if (!engine.mm.fixed?.scanned) engine.mm.fixed = fixed;   // 고정음 찾기는 되돌리지 않는다
   if (!engine.guided && !engine.hasRef && engine.mode === 'ref') engine.mode = 'apply';
   engine.applyAll();
   renderCompare();
@@ -138,6 +141,13 @@ $('guidedForm').onsubmit = e => {
   e.preventDefault(); loadGuided($('guidedRef').files[0], $('guidedZip').files[0], [...$('guidedMidi').files]);
 };
 
+// 브라우저가 영어로 알려 주는 저장공간·메모리 부족을 풀어 쓴다
+function reason(err) {
+  if (err.name === 'QuotaExceededError' || /no space available|storage quota/i.test(err.message)) return '브라우저 저장공간이 부족합니다. 공간을 확보한 뒤 다시 시도하세요.';
+  if (/out of memory|bad_alloc|failed to allocate|allocation failed|cannot enlarge memory/i.test(err.message)) return '분리할 메모리가 부족합니다. 다른 탭과 앱을 닫고 같은 파일로 다시 시도하면 이어서 분리합니다.';
+  return err.message;
+}
+
 async function loadGuided(ref,zip,midi=[]) {
   if (loading || busy || !ref || !zip) return;
   loading = engine.loading = true;
@@ -163,11 +173,7 @@ async function loadGuided(ref,zip,midi=[]) {
     flash('스템 준비 완료'); runVoice();
   } catch (err) {
     if (demixAbort?.signal.aborted) { dialog.close(); sub('분리를 멈췄습니다. 같은 파일로 이어서 분리할 수 있습니다.'); return; }
-    let message = err.message;
-    if (err.name === 'QuotaExceededError') message = '브라우저 저장공간이 부족합니다. 공간을 확보한 뒤 다시 시도하세요.';
-    else if (!zip && /out of memory|bad_alloc|failed to allocate|allocation failed|cannot enlarge memory/i.test(message))
-      message = '분리할 메모리가 부족합니다. 같은 곡의 수노 스템 ZIP을 함께 선택하면 AI 모델 없이 분리할 수 있습니다.';
-    guidedStatus(message);
+    guidedStatus(reason(err));
     if (!dialog.open) dialog.showModal();
   } finally {
     loading = engine.loading = false;
@@ -183,8 +189,8 @@ async function retryGuided() {
   if (loading || busy) return;
   loading = engine.loading = true; refreshTabs();
   try { await rebuildGuided(engine, sub); }
-  catch (err) { flash(err.message); }
-  finally { loading = engine.loading = false; paintRelink(); refreshTabs(); renderCompare(); }
+  catch (err) { flash(reason(err)); }
+  finally { loading = engine.loading = false; paintRelink(); refreshTabs(); renderCompare(); runVoice(); }
 }
 
 async function loadFiles(files, relink) {
@@ -233,7 +239,7 @@ async function loadFiles(files, relink) {
     if (relink && !engine.missingSources.length) break;
     sub(`${relink ? '연결하는' : '불러오는'} 중 ${i + 1}/${jobs.length}: ${jobs[i].name}`);
     try {
-      const src = await engine.addSource(jobs[i].name, await jobs[i].get(), engine.guided ? { float: true } : undefined);
+      const src = await withRoom(async () => engine.addSource(jobs[i].name, await jobs[i].get(), engine.guided ? { float: true } : undefined));
       const hole = matchSource(engine, src);
       if (hole) {
         engine.fillSource(hole, src);
@@ -258,7 +264,7 @@ async function loadFiles(files, relink) {
     }
   }
   if (engine.guidedPending && !engine.missingSources.length) {
-    try { await rebuildGuided(engine, sub); } catch (err) { flash(err.message); }
+    try { await rebuildGuided(engine, sub); } catch (err) { flash(reason(err)); }
   }
   if (first) engine.mm.low.on = engine.mm.space.on = engine.mm.lim.on = false;
   loading = false; engine.loading = false;
@@ -554,7 +560,7 @@ function bindLane(t) {
     if (pinching) { st.pinched = true; return; }
     const dx = e.clientX - st.x0;
     if (Math.abs(dx) > 8 || Math.abs(e.clientY - st.y0) > 8) st.moved = true;
-    if (st.drag) {
+    if (st.drag && st.moved) {
       sel.c.start = Math.max(0, Math.round(st.drag.orig + (dx / pps) * SR));
       // 위아래로 끌면 다른 트랙에 놓을 수 있다. 화면 끝 가까이면 위아래로 넘긴다
       const vr = view.getBoundingClientRect(), top = $('rulerBox').getBoundingClientRect().bottom;
@@ -794,13 +800,13 @@ $('xfade').onclick = () => {
 
 // ---------- 재생 ----------
 function updatePlayBtn() {
-  $('play').innerHTML = `<i class="ic ${engine.playing ? 'ic-player-pause' : 'ic-player-play'}"></i>`;
+  $('play').innerHTML = `<i class="ic ${engine.playing || engine.starting ? 'ic-player-pause' : 'ic-player-play'}"></i>`;
 }
 function updateLoopBtn() { $('loop').classList.toggle('on', engine.loop.on); }
 
 $('play').onclick = async () => {
   if (!engine.tracks.length) return;
-  if (engine.playing) engine.stop(); else await engine.play();
+  if (engine.playing || engine.starting) engine.stop(); else await engine.play();
   updatePlayBtn();
 };
 $('home').onclick = async () => { await engine.seek(engine.prev ? engine.prev.a : engine.loop.on ? engine.loop.start : 0); redraw(); };
@@ -830,9 +836,10 @@ const replayPanel = initReplay({
 // ---------- 믹싱 탭 ----------
 const mix = initMix({
   engine, pushUndo, rescanFixed: () => refreshTabs(),
+  played: () => { updatePlayBtn(); updateLoopBtn(); },
   undo: () => $('undo').click(), redo: () => $('redo').click(),
   onChange: () => { renderCompare(); for (const t of engine.tracks) updateHead(t); renderPanel(); redraw(); },
-  voice: { addTrack: (t) => { renderTrack(t); orderRows(); afterChange(); } },
+  voice: { addTrack: (t) => { renderTrack(t); orderRows(); afterChange(); }, redraw },
 });
 // 보컬 잔향 제거(필요할 때 자동)와 목소리 변환 트랙 다시 만들기
 const runVoice = () => autoVoice(engine, () => mix.voicePaint());
@@ -848,8 +855,8 @@ async function clearAllUI() {
   await engine.clearAll();
   tracksEl.innerHTML = '<div class="empty stick">원곡 WAV와 스템 ZIP을 함께 불러오면 스템별 트랙으로 나눕니다.</div>';
   sel = null; curT = null; clipBoard = null; undoStack = []; redoStack = []; updateUndoBtns();
-  mix.select(null);
-  updatePlayBtn(); renderPanel(); renderCompare(); paintRelink(); layout(); refreshTabs();
+  mix.select(null); exp.reset();
+  updatePlayBtn(); updateLoopBtn(); renderPanel(); renderCompare(); paintRelink(); layout(); refreshTabs();
   sub('음원을 불러오세요');
 }
 const proj = initProjects({
@@ -858,7 +865,7 @@ const proj = initProjects({
   isBusy: () => busy || loading,
   opened: () => {
     for (const t of engine.tracks) { if (!t.color) t.color = colorFor(t.name); renderTrack(t); }
-    orderRows(); fitZoom(); afterChange(); paintRelink(); renderCompare(); refreshTabs();
+    orderRows(); fitZoom(); afterChange(); updateLoopBtn(); paintRelink(); renderCompare(); refreshTabs();
     flash(`"${engine.projectName}" 열었습니다 · 음원을 연결하세요`);
     bakeMidiHoles().then(() => {
       afterChange(); paintRelink(); renderCompare(); showStats();
@@ -912,13 +919,13 @@ function renderCompare() {
 let fixedJob = null;
 function ensureFixed() {
   if (fixedJob || loading || engine.loading || engine.guidedPending || !engine.tracks.length || engine.mm.fixed?.scanned) return;
-  engine.mm.fixed = { on: false, tones: [], scanned: false, busy: true };
-  const mm = engine.mm;
+  const fixed = engine.mm.fixed = { on: false, tones: [], scanned: false, busy: true };
   fixedJob = measureSpread(engine, readWindow).catch(() => {}).then(() => detectTones(engine)).catch(() => []).then((tones) => {
     fixedJob = null;
-    if (engine.mm !== mm) return;             // 그사이 새 프로젝트
-    engine.mm.fixed = { on: false, tones, scanned: true };
-    engine.applyAll();
+    if (engine.mm.fixed === fixed) {          // 그사이 새 프로젝트면 버리고 새로 찾는다
+      engine.mm.fixed = { on: false, tones, scanned: true };
+      engine.applyAll();
+    }
     refreshTabs();
   });
 }

@@ -5,6 +5,7 @@ import { wavLayout } from './wav-chunks.js';
 import { WavWriter, download } from './filewrite.js';
 import { guessInstrument, instruments, matchMidi } from './replay-midi.js';
 import { renderReplay } from './replay-render.js';
+import { rangeInput } from './ui.js';
 
 const $=key=>document.getElementById('rp'+key);
 const stamp=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
@@ -185,10 +186,13 @@ export function initReplay({engine:E,cleared,pushUndo,updatePlayBtn,flash,isBusy
   $('Midi').onchange=invalidate;
   $('Keys').onclick=()=>choose('rhodes');
   $('Bass').onclick=()=>choose('upright');
-  for (const key of ['Strength','Tone','Offset','Correct','Suppress','Mono']) $(key).oninput=()=>{
-    if ($(key+'Val')) $(key+'Val').textContent=$(key).value+'%';
-    invalidate();
-  };
+  for (const key of ['Strength','Tone','Offset','Correct','Suppress','Mono']) {
+    const change=()=>{
+      if ($(key+'Val')) $(key+'Val').textContent=$(key).value+'%';
+      invalidate();
+    };
+    if ($(key).type==='range') rangeInput($(key),change); else $(key).oninput=change;
+  }
   $('Clear').onclick=()=>{files=[];populate();};
   async function importFiles(list) {
     if (!list.length || task) return;

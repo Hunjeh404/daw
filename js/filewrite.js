@@ -131,6 +131,8 @@ export class Mp3Writer {
       if (m.type === 'out') { this.pending--; this.waiters.splice(0).forEach((f) => f()); }
       if (m.type === 'end') this.onEnd();
     };
+    this.broken = new Promise((_, fail) => { this.w.onerror = (e) => fail(new Error(e.message || 'MP3 변환기를 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.')); });
+    this.broken.catch(() => {});
     this.clipped = 0;
     this.max = 0;
   }
@@ -147,13 +149,13 @@ export class Mp3Writer {
     }
     this.pending++;
     this.w.postMessage({ type: 'data', l, r }, [l.buffer, r.buffer]);
-    while (this.pending > 4) await new Promise((ok) => this.waiters.push(ok));   // 인코더가 밀리면 잠깐 기다림
+    while (this.pending > 4) await Promise.race([this.broken, new Promise((ok) => this.waiters.push(ok))]);   // 인코더가 밀리면 잠깐 기다림
   }
   finish() {
-    return new Promise((ok) => {
+    return Promise.race([this.broken, new Promise((ok) => {
       this.onEnd = () => { this.w.terminate(); ok(new Blob(this.parts, { type: 'audio/mpeg' })); };
       this.w.postMessage({ type: 'end' });
-    });
+    })]);
   }
 }
 

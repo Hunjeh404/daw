@@ -3,6 +3,16 @@ let undoHook = () => {};
 export const setUndoHook = (fn) => { undoHook = fn; };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
+// 폰에서는 화면을 밀려고 댄 손가락에도 슬라이더 값이 한 번 바뀐다.
+// 끌거나 손을 뗄 때까지 적용을 미루고, 화면이 밀리기 시작하면 원래 값으로 둔다
+export function rangeInput(r, apply) {
+  let wait = 0, old;
+  r.addEventListener('pointerdown', (e) => { wait = e.pointerType === 'mouse' ? 0 : 2; old = r.value; });
+  r.addEventListener('pointercancel', () => { if (wait === 1) r.value = old; wait = 0; });
+  r.oninput = () => { if (wait === 2) wait = 1; else { wait = 0; apply(); } };
+  r.onchange = () => { if (wait === 1) { wait = 0; apply(); } };
+}
+
 export function slider({ label, min, max, step, get, set, show, unit, noUndo, edit }) {
   const hook = () => { if (!noUndo) undoHook(); };
   const row = document.createElement('div');
@@ -15,9 +25,12 @@ export function slider({ label, min, max, step, get, set, show, unit, noUndo, ed
   r.value = get();
   const paint = () => { v.textContent = show(+r.value) + (unit ? ' ' + unit : ''); };
   paint();
-  r.addEventListener('pointerdown', hook);
-  r.addEventListener('keydown', hook);
-  r.oninput = () => { set(+r.value); paint(); };
+  // 되돌리기 한 단계는 건드렸을 때가 아니라 값이 실제로 바뀔 때 쌓는다
+  let armed = false;
+  const arm = () => { armed = true; };
+  r.addEventListener('pointerdown', arm);
+  r.addEventListener('keydown', arm);
+  rangeInput(r, () => { if (armed) hook(); armed = false; set(+r.value); paint(); });
   v.onclick = () => {
     if (v.querySelector('input')) return;
     const box = document.createElement('input');
@@ -35,11 +48,11 @@ export function slider({ label, min, max, step, get, set, show, unit, noUndo, ed
   return row;
 }
 
-export function toggle(on, onChange, label) {
+export function toggle(on, onChange, label, noUndo) {
   const b = document.createElement('button');
   b.className = 'sw' + (on ? ' on' : '');
   b.setAttribute('aria-label', label || '켜기');
-  b.onclick = (e) => { e.stopPropagation(); undoHook(); const v = !b.classList.contains('on'); b.classList.toggle('on', v); onChange(v); };
+  b.onclick = (e) => { e.stopPropagation(); if (!noUndo) undoHook(); const v = !b.classList.contains('on'); b.classList.toggle('on', v); onChange(v); };
   return b;
 }
 

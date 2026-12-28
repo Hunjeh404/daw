@@ -22,6 +22,13 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
   let wave = null;             // 구간 파형 { cv, env, draw }
   let zv = null;               // 파형 보기 범위 { v0, v1 } (초) — 두 손가락으로 확대·축소
 
+  // 새 프로젝트: 앞 곡의 구간·페이드·제외 트랙·곡 정보를 비운다. 출력 범위와 파일 형식은 그대로 둔다
+  function reset() {
+    Object.assign(st, { off: new Set(), stemOff: new Set(), a: 0, b: null, fi: 0, fo: 0, tail: 1, tailAuto: true });
+    Object.assign(meta, { title: '', artist: '', lyrics: '', art: null, srt: null, srtName: '', saveSrt: true });
+    zv = null;
+  }
+
   const live = () => E.tracks.filter((t) => !t.mix.ref);
   const included = () => includedTracks(E.tracks,st);
 
@@ -91,7 +98,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
         r.children[1].textContent = t.name + (t.muted ? ' (음소거 중)' : '');
         const off=st.scope==='mix' ? st.off : st.stemOff;
         if (st.scope==='mix' && (t.muted || (live().some(x=>x.solo) && !t.solo))) r.append('믹서에서 제외됨');
-        else r.appendChild(toggle(!off.has(t.id),v=>{if(v) off.delete(t.id); else off.add(t.id); render();},t.name));
+        else r.appendChild(toggle(!off.has(t.id),v=>{if(v) off.delete(t.id); else off.add(t.id); render();},t.name,true));
         c1.appendChild(r);
       }
     }
@@ -105,7 +112,8 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
 
     // 구간: 앞뒤 자르기와 전체 페이드
     const dur = E.duration / SR;
-    if (st.b == null || st.b > dur) st.b = dur;
+    if (st.b == null || st.b > dur || st.b === st.full) st.b = dur;   // 끝이 곡 끝이었으면 곡이 길어져도 따라간다
+    st.full = dur;
     setBoundary('a', st.a, dur);
     const cR = card('구간');
     const sum = document.createElement('div');
@@ -212,7 +220,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
       const r = document.createElement('div');
       r.className = 'row';
       r.innerHTML = `<span class="grow">SRT 함께 저장<small>음원과 같은 이름의 .srt 파일로 저장합니다</small></span>`;
-      r.appendChild(toggle(meta.saveSrt, (v) => { meta.saveSrt = v; }, 'SRT 함께 저장'));
+      r.appendChild(toggle(meta.saveSrt, (v) => { meta.saveSrt = v; }, 'SRT 함께 저장', true));
       c3.appendChild(r);
     }
     if (st.fmt === 'wav') note(c3, 'WAV에는 제목과 아티스트만 들어갑니다. 앨범아트와 가사는 MP3에 들어갑니다.');
@@ -483,5 +491,5 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
     if (p !== lastPos) { lastPos = p; wave.draw(); }
   }
 
-  return { render, setActive, tick };
+  return { render, reset, setActive, tick };
 }

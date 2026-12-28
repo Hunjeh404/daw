@@ -27,10 +27,27 @@ export async function writeFile(dir,name,data) {
 
 export const saveState=(dir,state,name='progress')=>writeFile(dir,name,JSON.stringify(state));
 
+// 멈춘 뒤 다시 하지 않은 다른 곡의 중간 파일을 지운다. 다른 탭에서 분리 중인 것은 잠금으로 가려낸다
+export async function clearStopped(keep) {
+  const base=await(await navigator.storage.getDirectory()).getDirectoryHandle('separation-v2',{create:true});
+  const held=new Set((await navigator.locks.query()).held.map(l=>l.name)),old=[];
+  for await(const name of base.keys()) if(name!==keep && !held.has('separation-'+name)) old.push(name);
+  for(const name of old) await base.removeEntry(name,{recursive:true}).catch(()=>{});
+}
+
+// 저장하다 자리가 모자라면 멈춘 분리의 중간 파일을 비우고 한 번 더 한다
+export async function withRoom(save) {
+  try { return await save(); }
+  catch(err) { if(err.name!=='QuotaExceededError') throw err; }
+  await clearStopped();
+  return save();
+}
+
 export async function withCheckpoint(files,recipe,signal,action) {
   const key=await jobKey(files,recipe,signal);
   const base=await(await navigator.storage.getDirectory()).getDirectoryHandle('separation-v2',{create:true});
   return navigator.locks.request('separation-'+key,signal ? {signal} : {},async()=>{
+    await clearStopped(key);
     const root=await base.getDirectoryHandle(key,{create:true});
     const result=await action(root,await readState(root) || {at:0});
     await base.removeEntry(key,{recursive:true});

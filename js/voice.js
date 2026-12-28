@@ -30,11 +30,11 @@ async function api(path, init = {}) {
   let res;
   try { res = await fetch(server.url + path, { ...init, headers: { ...(init.headers || {}), 'X-App-Pin': server.pin } }); }
   catch { throw new Error('서버에 닿지 않습니다. 주소와 인터넷 연결을 확인하세요.'); }
-  if (res.status === 401) throw new Error('PIN이 틀렸습니다.');
+  if (res.status === 401) throw Object.assign(new Error('PIN이 틀렸습니다.'), { status: 401 });
   if (!res.ok) {
     let msg = '';
     try { const j = await res.json(); msg = j.detail || j.message || ''; } catch {}
-    throw new Error(msg || `서버 오류 (${res.status})`);
+    throw Object.assign(new Error(msg || `서버 오류 (${res.status})`), { status: res.status });
   }
   return res;
 }
@@ -103,6 +103,16 @@ async function toWav(src) {
   return { blob: new Blob([buf], { type: 'audio/wav' }), gain };
 }
 
+// 연결이 끊겨도 서버 작업은 계속 돌고 있으므로, 확인하고 받는 일은 2분쯤까지 다시 시도한다
+async function keepAsking(path, type, onMsg) {
+  for (let miss = 0; ; miss++) {
+    try { return await (await api(path))[type](); }
+    catch (err) { if (err.status < 500 || miss === 40) throw err; }
+    onMsg('서버 연결이 끊겨 다시 시도하는 중');
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
+}
+
 async function runJob(path, src, fields, onMsg) {
   const { blob, gain } = await toWav(src);
   const fd = new FormData();
@@ -113,14 +123,14 @@ async function runJob(path, src, fields, onMsg) {
   const t0 = Date.now();
   for (;;) {
     await new Promise((r) => setTimeout(r, POLL_MS));
-    const j = await (await api('/api/jobs/' + job_id)).json();
+    const j = await keepAsking('/api/jobs/' + job_id, 'json', onMsg);
     if (j.status === 'done') break;
     if (j.status === 'failed') throw new Error(j.message || '서버 작업이 실패했습니다.');
     if (Date.now() - t0 > JOB_LIMIT_MS) throw new Error('서버 응답이 너무 오래 걸립니다.');
     onMsg(j.message || '서버에서 처리 중');
   }
   onMsg('결과 받는 중');
-  const out = await (await api(`/api/jobs/${job_id}/audio`)).blob();
+  const out = await keepAsking(`/api/jobs/${job_id}/audio`, 'blob', onMsg);
   return { out, gain };
 }
 
@@ -167,9 +177,9 @@ export function setDry(E, src, on) {
 let running = null;
 // 보컬 트랙을 훑어 젖은 것만 잔향을 뺀다. 그다음 저장된 목소리 변환 트랙을 다시 만든다
 export function autoVoice(E, changed) {
+  ensureLeap(E, changed);
   if (running) { running.again = true; return running.p; }
   const job = { again: false };
-  ensureLeap(E, changed);
   job.p = (async () => {
     do {
       job.again = false;
@@ -229,6 +239,7 @@ async function ensureLeap(E, changed) {
   const shape = { frames: ref.frames, ch: 2 };
   try {
     let src = null;
+    status.set(g, { state: 'run', msg: '저장한 보컬 확인 중' });   // 기다리는 사이 또 불려도 한 번만 돌게
     const take = g.leap && await cachedTake(E, g.leap.key, shape);
     if (take) {
       src = { sid: crypto.randomUUID(), name: parent.name + ' · Leap Xe', frames: shape.frames, ch: 2, missing: false, derived: true, ...take };
@@ -239,9 +250,9 @@ async function ensureLeap(E, changed) {
       const { out, gain } = await runJob('/api/vocals', ref, null, (m) => say('run', m));
       if (E.guided !== g) return;
       src = await E.addBuffer(parent.name + ' · Leap Xe', await fitBuffer(E, out, shape, gain), { float: true, derived: true });
-      g.leap = { key: await saveTake(src) };
+      if (E.guided === g) g.leap = { key: await saveTake(src) };
     }
-    if (E.guided !== g) return;
+    if (E.guided !== g) { await E.removeSource(src); return; }   // 그사이 프로젝트가 바뀜
     parent.variants.leap = src.sid;
     for (const t of E.tracks) if (t.home === part.sid) E.updateSegs(t);
     E.applyAll();
@@ -345,7 +356,8 @@ async function remakeVoice(E, hole, from, changed) {
 const convertFields = (vc) => ({model_name:vc.model,pitch_shift:vc.pitch,...(vc.revision?{model_revision:vc.revision}:{})});
 
 // 보컬 트랙 t를 목소리 모델로 바꿔 새 트랙으로 넣는다. 원래 트랙은 음소거
-export async function convertTrack(E, t, model,pitch,onMsg,revision=null) {
+// before: 새 트랙을 넣기 직전에 부른다 (되돌리기 한 단계)
+export async function convertTrack(E, t, model,pitch,onMsg,revision=null,before) {
   const src = trackSource(E, t);
   if (!src || src.missing) throw new Error('이 트랙의 음원이 연결되지 않았습니다.');
   const vc={from:t.home,model,pitch,revision};
@@ -355,6 +367,8 @@ export async function convertTrack(E, t, model,pitch,onMsg,revision=null) {
   const converted=await fitBuffer(E,out,src,gain);vc.timing=converted.dawTiming;
   const fresh=await E.addBuffer(name,converted,{vc,float:true});
   vc.cacheId=await saveTake(fresh);
+  if(!E.tracks.includes(t)) {await E.removeSource(fresh);throw Error('변환하는 동안 프로젝트가 변경되었습니다.');}
+  before();
   const nt = E.makeTrack(name, { cat: t.cat, color: t.color || colorFor(t.name) });
   nt.home = fresh.sid;
   nt.clips = t.clips.map(c=>({...c,id:newClipId(),sid:c.sid===t.home ? fresh.sid : c.sid}));

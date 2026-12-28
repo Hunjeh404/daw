@@ -27,6 +27,7 @@ export class Engine {
     this.ctx = null;
     this.tracks = [];
     this.playing = false;
+    this.starting = null;        // 재생을 누른 뒤 소리가 나기 전까지
     this.startPos = 0;
     this.startCtxFrame = 0;
     this.pausedPos = 0;
@@ -323,7 +324,7 @@ export class Engine {
 
   versionSid(sid) {
     const src = this.sources.get(sid);
-    if (!src?.variants) return sid;
+    if (!this.guided || !src?.variants) return sid;   // 프로젝트를 비우는 동안에도 화면은 계속 그린다
     const part = this.guided.parts.find(p => p.sid === sid);
     const mode = this.tracks.find(t => t.id === part.trackId)?.mix.version || part.version;
     return src.variants[mode] || sid;
@@ -484,7 +485,8 @@ export class Engine {
     const pos = this.position;
     const P = this.prev;
     if (P && pos >= (P.end ?? P.b)) { this.stop(); this.pausedPos = P.a; this.onEnd && this.onEnd(); return; }
-    if (!this.loop.on && pos >= this.duration && !(P && (P.end ?? P.b) > pos)) { this.stop(); this.pausedPos = 0; this.onEnd && this.onEnd(); return; }
+    const L = this.effLoop, looping = L.on && this.startPos < L.end;   // 반복 구간을 지난 곳에서 시작했으면 곡 끝에서 멈춘다
+    if (!looping && pos >= this.duration && !(P && (P.end ?? P.b) > pos)) { this.stop(); this.pausedPos = 0; this.onEnd && this.onEnd(); return; }
     const wins = this.windows(Math.max(0, pos - BLOCK), AHEAD + BLOCK);
     for (const t of this.players) {
       const need = this.neededBlocks(t, wins);
@@ -501,14 +503,17 @@ export class Engine {
   async play() {
     if (this.playing || !this.tracks.length || this.guidedPending || this.loading) return;
     await this.ctx.resume();
+    const run = this.starting = {};      // 소리를 읽는 사이 멈추거나 옮기면 이 시작은 버린다
     let pos = this.pausedPos;
     const P = this.prev;
     if (P && (pos < P.a || pos >= (P.end ?? P.b))) pos = P.a;
-    if (!P && !this.loop.on && pos >= this.duration) pos = 0;
+    if (!P && pos >= this.duration) pos = this.loop.on ? this.loop.start : 0;
     this.startPos = pos;
     // 시작 직후 3초 분량은 모든 트랙에 확실히 넣어 둔다
     const wins = this.windows(pos, 3 * SR);
     await Promise.all(this.players.flatMap((t) => [...this.neededBlocks(t, wins)].map((b) => this.sendBlock(t, b))));
+    if (this.starting !== run) return;
+    this.starting = null;
     const ctxFrame = Math.round((this.ctx.currentTime + 0.1) * SR);
     this.startCtxFrame = ctxFrame;
     const EL = this.effLoop;
@@ -522,7 +527,8 @@ export class Engine {
   }
 
   stop() {
-    if (!this.playing) return;
+    if (!this.playing && !this.starting) return;
+    this.starting = null;
     this.pausedPos = this.position;
     this.playing = false;
     this.schedFade();
@@ -560,11 +566,11 @@ export class Engine {
     if(!this.ctx) return;
     if(rawChanged) for(const t of this.tracks) this.updateSegs(t);
     this.applyAll();
-    if (this.playing) await this.seek(this.position);
+    if (this.playing || this.starting) await this.seek(this.position);
   }
 
   async seek(frame) {
-    const was = this.playing;
+    const was = this.playing || this.starting;
     this.stop();
     this.pausedPos = Math.max(0, Math.min(frame, this.duration));
     if (was) await this.play();
@@ -572,7 +578,7 @@ export class Engine {
 
   async setLoop(on, start, end) {
     this.loop = { on: on && end - start > SR / 10, start, end };
-    if (this.playing) await this.seek(this.position);
+    if (this.playing || this.starting) await this.seek(this.position);
   }
 
   // 트랙 하나 빼기 (연결 끊고, 아무 트랙도 안 쓰는 음원은 지움)
