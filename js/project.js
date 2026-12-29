@@ -26,6 +26,10 @@ export const listProjects = async () => ((await tx('readonly', (s) => s.getAll()
 export const getProject = (id) => tx('readonly', (s) => s.get(id));
 export const putProject = (p) => tx('readwrite', (s) => s.put(p));
 export const deleteProject = (id) => tx('readwrite', (s) => s.delete(id));
+// 저장한 프로젝트들이 쓰는 서버 결과의 이름 (voice-cache.js)
+export const usedTakes = async () => new Set((await tx('readonly', (s) => s.getAll())).flatMap((p) => [
+  p.guided?.leap?.key, ...(p.sources || []).map((s) => s.vc?.cacheId), ...p.tracks.map((t) => t.mix.voiceDry?.key),
+]));
 
 const b64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));

@@ -15,6 +15,7 @@ import { renderReplay } from './replay-render.js';
 import { initReplay } from './replay-ui.js';
 import { renderMidi } from './instrument.js';
 import { autoVoice } from './voice.js';
+import { clearOldTakes } from './voice-cache.js';
 
 const engine = new Engine();
 const $ = (id) => document.getElementById(id);
@@ -36,7 +37,7 @@ let lastUserScroll = 0;
 let progScroll = false;
 let dirty = true;
 
-const cleared = engine.prepareStore();
+const cleared = engine.prepareStore().then(() => clearOldTakes().catch(() => {}));   // 정리하지 못해도 앱은 그대로 쓴다
 
 // ---------- 공통 ----------
 const fmt = (frames, tenth) => {
