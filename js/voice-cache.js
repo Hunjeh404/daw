@@ -23,7 +23,7 @@ export async function cachedTake(E,key,src) {
   } catch(e) {if(e.name==='NotFoundError') return null;throw e;}
 }
 
-// 저장한 프로젝트가 쓰지 않고 30일이 지난 서버 결과를 지운다
+// 저장한 프로젝트가 쓰지 않고 30일이 지난 서버 결과와 보컬 녹음을 지운다
 export async function clearOldTakes() {
   const tabs=(await navigator.locks.query()).held.filter(l=>l.name.startsWith('daw-s-'));
   if(tabs.length>1) return;   // 다른 탭에 열어 둔 작업이 쓰고 있을 수 있다

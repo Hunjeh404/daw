@@ -6,6 +6,7 @@ import { PEAK } from './engine.js';
 import { dbToLin } from './dsp.js';
 import { beatEnv, gridAt, tailFor } from './beat.js';
 import { sendAmt } from './mixgraph.js';
+import { tunesDone } from './tune.js';
 
 const $ = (id) => document.getElementById(id);
 const mb = (n) => (n / 1048576).toFixed(1) + 'MB';
@@ -451,6 +452,7 @@ export function initExport({ engine: E, flash, sub, setBusy, onStop }) {
     busy = true; setBusy(true); paintFoot();
     E.stop(); onStop && onStop();
     if (gJob) { sub('끝 부분 박자를 찾는 중…'); await gJob; autoTail(); }
+    await tunesDone();
     const label = st.scope === 'mix' ? '전체 믹스' : `트랙 ${tracks.length}개`;
     sub(`${label} 만드는 중 0%`);
     try {

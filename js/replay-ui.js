@@ -166,7 +166,7 @@ export function initReplay({engine:E,cleared,pushUndo,updatePlayBtn,flash,isBusy
     midis=files.filter(f=>f.midi);
     for (const t of E.tracks) {
       const src=E.sources.get(t.home);
-      if (!src || src.missing || src.midi || src.vc || t.mix.ref) continue;
+      if (!src || src.missing || src.midi || src.vc || src.tune || t.mix.ref) continue;
       const part=E.guided?.parts.find(p=>p.trackId===t.id);
       stems.push({name:t.name,track:t,src:E.sources.get(src.variants?.guide)||src});
       if (part?.replayMidi) midis.push({name:part.replayMidi.name,track:t,bytes:()=>midiBytes(part.replayMidi.b64)});

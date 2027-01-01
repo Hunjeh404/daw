@@ -1,9 +1,9 @@
 import { saveTake,cachedTake } from './voice-cache.js';
 import { onsetLag } from './vocal-timing.js';
-import { SR, newClipId } from './engine.js';
+import { SR } from './engine.js';
 import { readWindow } from './pcm.js';
 import { Stats } from './stats.js';
-import { colorFor, category } from './cats.js';
+import { category } from './cats.js';
 
 // 50ms 크기 분포 폭(dB). analysis.js의 젖음(14)·마름(24) 기준 사이에서 이보다 좁으면 잔향을 뺀다
 const WET_SPREAD = 19;
@@ -21,9 +21,10 @@ export const server = {
 // 음원 객체별 상태 { state: 'off'|'measure'|'run'|'done'|'dry'|'err', msg }
 const status = new WeakMap();
 export const statusOf = (src) => (src && status.get(src)) || null;
+export const setStatus = (src, state, msg) => status.set(src, { state, msg });
 const isVocal = (t) => t.cat === 'vocal' || t.cat === 'backing';
 export const trackSource = (E, t) => (t.home ? E.sources.get(E.versionSid(t.home)) : null);
-export const canDereverb = (E, t) => isVocal(t) && !t.mix.ref && !trackSource(E, t)?.vc;
+export const canDereverb = (E, t) => isVocal(t) && !t.mix.ref && !trackSource(E, t)?.vc && !trackSource(E, t)?.tune;
 
 async function api(path, init = {}) {
   if (!server.url) throw new Error('목소리 서버 주소가 없습니다.');
@@ -39,21 +40,7 @@ async function api(path, init = {}) {
   return res;
 }
 
-export async function listModels() {
-  return (await (await api('/api/models')).json()).models || [];
-}
-export async function uploadModel(name, pth, index) {
-  const fd = new FormData();
-  fd.append('model_name', name);
-  fd.append('pth_file', pth);
-  if (index) fd.append('index_file', index);
-  return (await (await api('/api/models/upload', { method: 'POST', body: fd })).json()).model;
-}
-export async function deleteModel(name) {
-  await api('/api/models/' + encodeURIComponent(name), { method: 'DELETE' });
-}
-
-const wholeView = (src) => ({
+export const wholeView = (src) => ({
   segs: [{ start: 0, end: src.frames, src: 0, fi: 0, fo: 0, sid: src.sid }],
   srcs: { [src.sid]: { file: src.file, ch: src.ch, scale: src.scale, float: !!src.float } },
 });
@@ -146,7 +133,6 @@ async function fitBuffer(E, blob, src, gain) {
     }
   }
   const lag=onsetLag(pairs),buf=E.ctx.createBuffer(src.ch,src.frames,SR);
-  buf.dawTiming={inputFrames:src.frames,outputFrames:dec.length,lag};
   const k = 1 / gain;
   for (let c = 0; c < src.ch; c++) {
     const from = dec.getChannelData(Math.min(c, dec.numberOfChannels - 1)), to = buf.getChannelData(c);
@@ -158,14 +144,14 @@ async function fitBuffer(E, blob, src, gain) {
 
 // 음원 자리(sid)는 그대로 두고 소리만 바꾼다. idx를 새로 줘서 재생기에 남은 옛 블록을 쓰지 않게 한다
 const SOUND = ['file', 'peaks', 'scale', 'fileId', 'float', 'idx'];
-function useSound(E, src, sound) {
+export function useSound(E, src, sound) {
   E.srcIdx.delete(src.idx);
   for (const k of SOUND) src[k] = sound[k];
   E.srcIdx.set(src.idx,src);
   for(const take of Object.values(src.sounds || {})) E.srcIdx.set(take.idx,{...src,...take});
   for (const t of E.tracks) if (t.clips.some((c) => E.versionSid(c.sid) === src.sid)) E.updateSegs(t);
 }
-const pick = (s) => Object.fromEntries(SOUND.map((k) => [k, s[k]]));
+export const pick = (s) => Object.fromEntries(SOUND.map((k) => [k, s[k]]));
 
 // 잔향 제거 켬/끔 (끄면 원래 소리)
 export function setDry(E, src, on) {
@@ -175,7 +161,7 @@ export function setDry(E, src, on) {
 }
 
 let running = null;
-// 보컬 트랙을 훑어 젖은 것만 잔향을 뺀다. 그다음 저장된 목소리 변환 트랙을 다시 만든다
+// 보컬 트랙을 훑어 젖은 것만 잔향을 뺀다. 예전에 목소리를 바꿔 둔 트랙은 기기에 남은 소리로 되살린다
 export function autoVoice(E, changed) {
   ensureLeap(E, changed);
   if (running) { running.again = true; return running.p; }
@@ -203,13 +189,9 @@ export function autoVoice(E, changed) {
       for (const hole of [...E.sources.values()].filter((s) => s.vc && s.missing)) {
         const cached=await cachedTake(E,hole.vc.cacheId,hole);
         if(E.sources.get(hole.sid)!==hole) continue;
-        if(cached) {hole.missing=false;useSound(E,hole,cached);E.applyAll();changed();continue;}
-        const from=E.sources.get(E.versionSid(hole.vc.from));
-        if (!from || from.missing || ['measure', 'run'].includes(status.get(from)?.state)) continue;
-        const s = status.get(hole);
-        if (s && s.state !== 'off') continue;
-        if (!server.url) { status.set(hole, { state: 'off', msg: '목소리 서버 주소를 넣으면 다시 만듭니다.' }); changed(); continue; }
-        await remakeVoice(E, hole, from, changed);
+        if(cached) {hole.missing=false;useSound(E,hole,cached);E.applyAll();}
+        else delete hole.vc;   // 남은 소리가 없으면 다른 음원처럼 파일로 연결하게 한다
+        changed();
       }
     } while (job.again);
   })().finally(() => { running = null; });
@@ -336,47 +318,4 @@ export async function dereverb(E,t,region,changed,restore=false) {
     if (fresh) await E.root.removeEntry(fresh.fileId+'.pcm').catch(()=>{});
     if (status.get(src)?.state==='run') status.delete(src);
   }
-}
-
-async function remakeVoice(E, hole, from, changed) {
-  const say = (state, msg) => { status.set(hole, { state, msg }); changed(); };
-  try {
-    say('run', '목소리 다시 만드는 중');
-    const { out, gain } = await runJob('/api/convert', from, convertFields(hole.vc), (m) => say('run', m));
-    if (!E.sources.has(hole.sid)) return;
-    const buf = await fitBuffer(E,out,from,gain);
-    const fresh=await E.addBuffer(hole.name,buf,{vc:hole.vc,float:true});
-    hole.vc.cacheId=await saveTake(fresh);E.fillSource(hole,fresh);
-    say('done', '');
-  } catch (err) {
-    say('err', err.message);
-  }
-}
-
-const convertFields = (vc) => ({model_name:vc.model,pitch_shift:vc.pitch,...(vc.revision?{model_revision:vc.revision}:{})});
-
-// 보컬 트랙 t를 목소리 모델로 바꿔 새 트랙으로 넣는다. 원래 트랙은 음소거
-// before: 새 트랙을 넣기 직전에 부른다 (되돌리기 한 단계)
-export async function convertTrack(E, t, model,pitch,onMsg,revision=null,before) {
-  const src = trackSource(E, t);
-  if (!src || src.missing) throw new Error('이 트랙의 음원이 연결되지 않았습니다.');
-  const vc={from:t.home,model,pitch,revision};
-  const { out, gain } = await runJob('/api/convert', src, convertFields(vc), onMsg);
-  const name = `${t.name} · ${model}`;
-  if(!E.tracks.includes(t)) throw Error('변환하는 동안 프로젝트가 변경되었습니다.');
-  const converted=await fitBuffer(E,out,src,gain);vc.timing=converted.dawTiming;
-  const fresh=await E.addBuffer(name,converted,{vc,float:true});
-  vc.cacheId=await saveTake(fresh);
-  if(!E.tracks.includes(t)) {await E.removeSource(fresh);throw Error('변환하는 동안 프로젝트가 변경되었습니다.');}
-  before();
-  const nt = E.makeTrack(name, { cat: t.cat, color: t.color || colorFor(t.name) });
-  nt.home = fresh.sid;
-  nt.clips = t.clips.map(c=>({...c,id:newClipId(),sid:c.sid===t.home ? fresh.sid : c.sid}));
-  nt.volumeDb = t.volumeDb;
-  nt.mix = structuredClone(t.mix);
-  delete nt.mix.voiceDry;nt.solo=t.solo;t.solo=false;
-  t.muted = true;
-  E.updateSegs(nt);
-  E.applyAll();
-  return nt;
 }

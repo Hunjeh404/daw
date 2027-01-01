@@ -26,13 +26,18 @@ export const listProjects = async () => ((await tx('readonly', (s) => s.getAll()
 export const getProject = (id) => tx('readonly', (s) => s.get(id));
 export const putProject = (p) => tx('readwrite', (s) => s.put(p));
 export const deleteProject = (id) => tx('readwrite', (s) => s.delete(id));
-// 저장한 프로젝트들이 쓰는 서버 결과의 이름 (voice-cache.js)
+// 저장한 프로젝트들이 쓰는 서버 결과와 보컬 녹음의 이름 (voice-cache.js)
 export const usedTakes = async () => new Set((await tx('readonly', (s) => s.getAll())).flatMap((p) => [
-  p.guided?.leap?.key, ...(p.sources || []).map((s) => s.vc?.cacheId), ...p.tracks.map((t) => t.mix.voiceDry?.key),
+  p.guided?.leap?.key, ...(p.sources || []).flatMap((s) => [s.vc?.cacheId, s.tune?.key]), ...p.tracks.map((t) => t.mix.voiceDry?.key),
 ]));
 
 const b64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+// 보컬 튜닝: 분석 배열(녹음의 10ms마다 하나)은 글자로 바꿔 담는다
+const TUNE = ['at', 'p', 'q', 'curve'];
+const swapTune = (T, fn) => ({ ...T, A: { ...T.A, ...Object.fromEntries(TUNE.map((k) => [k, fn(T.A[k])])) } });
+const packTune = (T) => swapTune(T, (v) => b64(new Uint8Array(v.buffer)));
+const unpackTune = (T) => swapTune(T, (v) => new Float32Array(unb64(v).buffer));
 
 function trackState(t) {
   const ana = t.ana ? { ...t.ana } : null;
@@ -52,7 +57,7 @@ export function serialize(E, name, id) {
   return {
     guided: E.guided ? structuredClone(E.guided) : undefined,
     app: 'DAW4', v: 2, id, name, savedAt: Date.now(),
-    sources: [...E.sources.values()].filter((s) => used.has(s.sid)).map((s) => ({ sid: s.sid, name: s.name, frames: s.frames, ch: s.ch, scale: s.scale, float: s.float || undefined, ...(s.midi ? { midi: { kind: s.midi.kind, kit: s.midi.kit, b64: b64(s.midi.bytes) } } : {}), ...(s.vc ? { vc: { ...s.vc } } : {}) })),
+    sources: [...E.sources.values()].filter((s) => used.has(s.sid)).map((s) => ({ sid: s.sid, name: s.name, frames: s.frames, ch: s.ch, scale: s.scale, float: s.float || undefined, ...(s.midi ? { midi: { kind: s.midi.kind, kit: s.midi.kit, b64: b64(s.midi.bytes) } } : {}), ...(s.vc ? { vc: { ...s.vc } } : {}), ...(s.tune ? { tune: packTune(s.tune) } : {}) })),
     tracks: E.tracks.map(trackState),
     mm: structuredClone(E.mm), mode: E.mode, loop: { ...E.loop },
     ana: { rawLufs: E.ana.rawLufs ?? null, procLufs: E.ana.procLufs ?? null, refLufs: E.ana.refLufs ?? null, hasFit: !!E.ana.hasFit },
@@ -78,7 +83,7 @@ function upgrade(p) {
 export function applyProject(E, p0) {
   const p = upgrade(p0);
   E.guided = p.guided ? structuredClone(p.guided) : null;
-  for (const s of p.sources) E.addMissingSource(s.midi ? { ...s, midi: { kind: s.midi.kind, kit: s.midi.kit, bytes: unb64(s.midi.b64) } } : s);   // 미디 음원은 미디째 저장돼 있어 열 때 다시 굽는다
+  for (const s of p.sources) E.addMissingSource(s.midi ? { ...s, midi: { kind: s.midi.kind, kit: s.midi.kit, bytes: unb64(s.midi.b64) } } : s.tune ? { ...s, tune: unpackTune(s.tune) } : s);   // 미디 음원은 미디째 저장돼 있어 열 때 다시 굽는다
   for (const st of p.tracks) {
     const t = E.makeTrack(st.name, { id: st.id, cat: st.cat, color: st.color });
     Object.assign(t, {

@@ -2,7 +2,9 @@ import { measureGuideSum } from './guide-metrics.js';
 import { SR } from './engine.js';
 // 같은 설정을 실시간 재생과 파일 출력에 사용한다.
 import { slider, segmented, toggle, section } from './ui.js';
-import { server, statusOf, trackSource, canDereverb, dereverb, setDry, retryVoice, listModels, uploadModel, deleteModel, convertTrack, leadPart, backingParts } from './voice.js';
+import { server, statusOf, trackSource, canDereverb, dereverb, setDry, retryVoice, leadPart, backingParts } from './voice.js';
+import { addRecording, retune, relinkRecording, saveTunedWav, tunedSource } from './tune.js';
+import { noteEditor } from './tune-ui.js';
 
 export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed, played, voice }) {
   const top = document.getElementById('mixTop'), body = document.getElementById('mixBody');
@@ -41,6 +43,15 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
     if (E.loading || E.guidedPending || !E.tracks.length) {
       body.textContent = E.loading ? '음원을 준비하고 있습니다.' : E.guidedPending
         ? '편집 탭에서 원곡과 스템을 다시 연결하세요.' : '먼저 원곡과 스템 또는 트랙 음원을 불러오세요.';
+      return;
+    }
+    if (editor && !(E.tracks.includes(editor.t) && tunedSource(E, editor.t))) editor = null;
+    if (editor) {
+      const back = el('button', null, '믹싱으로');
+      back.onclick = () => { editor = null; render(); };
+      top.prepend(back, el('div', 'sp'), listenButton(editor.t, 'solo', '솔로'));
+      body.append(editor.box);
+      editor.refresh();
       return;
     }
     const tracks = E.tracks.filter(t => !t.mix.ref);
@@ -95,7 +106,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
     }));
     card.append(dist);
     // 모노로 합치기: 리드 보컬만. 좌우 한쪽에만 있는 잡음·번짐을 반으로 줄인다
-    if (['vocal','backing'].includes(t.cat) && !t.mix.ref) {
+    if (['vocal','backing'].includes(t.cat) && !t.mix.ref && !tunedSource(E, t)) {
       const mono = document.createElement('div');
       mono.className = 'row';
       const monoLabel = document.createElement('label');
@@ -124,6 +135,7 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
       card.append(actions);
     }
     voiceRows(t, card);
+    recordRows(t, card);
     const active = chips.querySelector('.on');
     body.append(space, fixedCard(), chips, card, serverCard());
     chips.scrollLeft = active.offsetLeft - chips.offsetLeft - (chips.clientWidth - active.offsetWidth) / 2;
@@ -248,10 +260,8 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
     return card;
   }
 
-  // ---------- 목소리 서버: 잔향 제거 상태, 보컬 교체 ----------
+  // ---------- 목소리 서버: 잔향 제거 상태 ----------
   const shown = new Map();           // 상태 글자 요소 → { src, state }
-  let models = null, modelsErr = '', modelsBusy = false;
-  const pitchOf = new Map(), modelOf = new Map(), converting = new Map(), msgOf = new Map();
   const vocalish = (t) => (t.cat === 'vocal' || t.cat === 'backing') && !t.mix.ref;
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
   const runVoice = () => retryVoice(E, voicePaint);
@@ -262,13 +272,6 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
     n.textContent = (prefix || '') + (s ? s.msg : '');
     shown.set(n, { src, state: s?.state, prefix });
     return n;
-  }
-
-  function loadModels() {
-    if (modelsBusy || !server.url) return;
-    modelsBusy = true; modelsErr = '';
-    listModels().then((m) => { models = m; }, (err) => { models = null; modelsErr = err.message; })
-      .finally(() => { modelsBusy = false; render(); });
   }
 
   function voiceRows(t, card) {
@@ -303,69 +306,72 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
         card.append(actions,el('div','note','반복 범위 또는 재생 위치부터 최대 10초를 선택 구간으로 사용합니다.'));
       }
     }
-    if (src?.vc) {
-      card.append(el('div', 'note', `${src.vc.model} 모델로 바꾼 트랙 · 음 높이 ${src.vc.pitch > 0 ? '+' : ''}${src.vc.pitch}`));
-      if(src.vc.revision) card.append(el('div','note','모델 버전 '+src.vc.revision.slice(0,12)));
-      if(src.vc.timing) card.append(el('div','note','입력 '+src.vc.timing.inputFrames+' / 출력 '+src.vc.timing.outputFrames+'프레임 · 시작 보정 '+src.vc.timing.lag+'샘플'));
-      if (src.missing) card.append(statusLine(src));
-      return;
-    }
-    if (!vocalish(t)) return;
+  }
+
+  // ---------- 녹음한 보컬: 이 트랙에 맞춰 넣기, 튜닝 설정 ----------
+  const adding = new Map();          // 트랙 id → { msg, err }
+  let editor = null;                 // 음표를 고치는 화면 { t, box, refresh }
+  let tuneLine = null, tuneTimer = 0;
+  const pickRecording = (done) => {
+    const input = document.getElementById('recFile');
+    input.value = '';
+    input.onchange = () => { if (input.files[0]) done(input.files[0]); };
+    input.click();
+  };
+  // 이어서 움직이는 동안은 기다렸다가 멈추면 한 번 만든다
+  const remake = (t) => { clearTimeout(tuneTimer); tuneTimer = setTimeout(() => retune(E, t, voicePaint), 300); };
+
+  function recordRows(t, card) {
+    const src = trackSource(E, t);
+    if (!vocalish(t) || !src) return;
     const box = el('div', 'vbox');
-    box.append(el('b', 'xh', '보컬 교체'));
-    if (!server.url) { box.append(el('div', 'note', '아래 목소리 서버 칸에 주소와 PIN을 넣으면 쓸 수 있습니다.')); card.append(box); return; }
-    if (!models && !modelsErr) { box.append(el('div', 'note', '모델 목록을 불러오는 중')); loadModels(); card.append(box); return; }
-    if (modelsErr) {
-      const row = el('div', 'row');
-      const n = el('div', 'note grow', modelsErr);
-      const b = el('button', null, '다시 불러오기');
-      b.onclick = () => { modelsErr = ''; loadModels(); render(); };
-      row.append(n, b); box.append(row); card.append(box); return;
-    }
-    if (!models.length) { box.append(el('div', 'note', '서버에 목소리 모델이 없습니다. 아래 목소리 서버 칸에서 .pth 파일을 올리세요.')); card.append(box); return; }
-    const pickRow = el('label', 'xfield');
-    pickRow.append(el('span', null, '목소리 모델'));
-    const sel = document.createElement('select');
-    for (const m of models) { const o = el('option', null, m.name); o.value = m.name; sel.append(o); }
-    if (!models.some((m) => m.name === modelOf.get(t.id))) modelOf.set(t.id, models[0].name);
-    sel.value = modelOf.get(t.id);
-    sel.onchange = () => modelOf.set(t.id, sel.value);
-    pickRow.append(sel);
-    box.append(pickRow, slider({
-      label: '음 높이', min: -12, max: 12, step: 1, unit: '반음', noUndo: true,
-      get: () => pitchOf.get(t.id) || 0, show: (v) => (v > 0 ? '+' : '') + v, set: (v) => pitchOf.set(t.id, v),
-    }));
-    const go = el('button', 'xgo', '새 트랙으로 바꾸기');
-    const msg = el('div', 'note', converting.get(t.id) || '원래 트랙은 남기고 음소거합니다. 4분 곡 기준 몇 분 걸립니다.');
-    msgOf.set(t.id, msg);
-    go.disabled = converting.has(t.id) || !src || src.missing || ['measure', 'run'].includes(statusOf(src)?.state);
-    go.onclick = async () => {
-      const model = modelOf.get(t.id), pitch = pitchOf.get(t.id) || 0;
-      converting.set(t.id, '보내는 중'); render();
-      const say = (m) => { converting.set(t.id, m); msgOf.get(t.id).textContent = m; };   // 화면을 다시 그리면 글자 칸도 새것이 된다
+    card.append(box);
+    if (src.tune) { tuneRows(t, src, box); return; }
+    const now = adding.get(t.id), go = el('button', 'xgo', now && !now.err ? '맞추는 중' : '녹음 파일 고르기');
+    box.append(el('b', 'xh', '녹음한 보컬로 바꾸기'), go,
+      el('div', 'note' + (now?.err ? ' err' : ''), now?.msg || '이 트랙에 음·박자·강약을 맞춰 새 트랙으로 넣습니다. 이 트랙은 음소거합니다.'));
+    go.disabled = src.missing || (now && !now.err);
+    go.onclick = () => pickRecording(async (file) => {
+      const say = (msg, err) => { adding.set(t.id, { msg, err }); voicePaint(true); };
       try {
-        const nt = await convertTrack(E,t,model,pitch,say,models.find(m=>m.name===model)?.revision,pushUndo);
-        converting.delete(t.id);
+        const nt = await addRecording(E, t, file, say, pushUndo);
+        adding.delete(t.id);
         selected = nt;
         voice.addTrack(nt);
         changed(); render();
-      } catch (err) {
-        converting.delete(t.id);
-        render();
-        alertNote(t, err.message);
-      }
-    };
-    box.append(go, msg);
-    if (errOf.has(t.id)) box.append(el('div', 'note err', errOf.get(t.id)));
-    card.append(box);
+      } catch (err) { say('넣지 못했습니다: ' + err.message, true); }
+    });
   }
-  const errOf = new Map();
-  function alertNote(t, text) { errOf.set(t.id, '바꾸지 못했습니다: ' + text); render(); setTimeout(() => { errOf.delete(t.id); }, 8000); }
+
+  function tuneRows(t, src, box) {
+    const T = t.mix.tune, set = (key) => (v) => { T[key] = v; remake(t); };
+    const sw = el('div', 'row');
+    sw.append(el('b', 'grow', '보컬 튜닝'), toggle(T.on, (v) => { T.on = v; retune(E, t, voicePaint); render(); }, '보컬 튜닝 켜기'));
+    box.append(sw);
+    if (T.on) for (const [key, label] of [['pitch', '음정'], ['time', '박자'], ['dyn', '강약']])
+      box.append(slider({ label, min: 0, max: 100, step: 5, unit: '%', get: () => T[key], show: String, set: set(key) }));
+    const btns = el('div', 'xbtns'), edit = el('button', null, '음표 고치기'), wav = el('button', null, 'WAV 저장'), again = el('button', null, '녹음 파일 다시 고르기');
+    edit.onclick = () => { editor = noteEditor({ E, t, src, pushUndo, remake: () => remake(t) }); render(); };
+    wav.onclick = () => saveTunedWav(E, src);
+    again.onclick = () => pickRecording((file) => relinkRecording(E, src, file, voicePaint));
+    edit.disabled = !T.on;
+    btns.append(edit, wav, again);
+    const line = el('div', 'note');
+    box.append(btns, line);
+    if (src.tune.A.like < -0.35) box.append(el('div', 'note err', '이 트랙과 많이 다르게 들립니다. 같은 노래를 부른 녹음인지 확인하세요.'));
+    tuneLine = () => {
+      const s = statusOf(src);
+      line.textContent = s?.msg || '';
+      again.style.display = s?.state === 'lost' ? '' : 'none'; wav.disabled = src.missing;
+    };
+    tuneLine();
+  }
 
   // 상태 글자만 바꾸고, 상태 자체가 바뀌었으면 (입력 중이 아닐 때) 다시 그린다
-  function voicePaint() {
+  function voicePaint(again) {
     voice.redraw();
-    let redraw = false;
+    tuneLine?.(); editor?.refresh();
+    let redraw = again === true;
     for (const [n, v] of shown) {
       if (!n.isConnected) { shown.delete(n); continue; }
       const s = statusOf(v.src);
@@ -388,50 +394,16 @@ export function initMix({ engine: E, pushUndo, onChange, undo, redo, rescanFixed
         b.append(f);
         return i;
       };
-      b.append(el('div', 'note', '보컬 잔향 제거와 보컬 교체를 하는 vocal-studio 서버입니다. 배포 때 나온 주소와 PIN을 넣으세요.'));
+      b.append(el('div', 'note', '보컬 잔향 제거와 Leap Xe 보컬 분리를 하는 vocal-studio 서버입니다. 배포 때 나온 주소와 PIN을 넣으세요.'));
       const url = field('주소', server.url, 'url', 'https://…modal.run');
       const pin = field('PIN', server.pin, 'password', '배포 때 정한 숫자');
       const btns = el('div', 'xbtns');
       const save = el('button', null, '저장');
-      save.onclick = () => { server.url = url.value; server.pin = pin.value; models = null; modelsErr = ''; runVoice(); render(); };
+      save.onclick = () => { server.url = url.value; server.pin = pin.value; runVoice(); render(); };
       btns.append(save);
       b.append(btns);
-      if (!server.url) return;
-      if (!models && !modelsErr) loadModels();
-      b.append(el('b', 'xh', '등록된 모델'));
-      if (modelsErr) b.append(el('div', 'note err', modelsErr));
-      else if (!models) b.append(el('div', 'note', '불러오는 중'));
-      else if (!models.length) b.append(el('div', 'note', '아직 없습니다.'));
-      else for (const m of models) {
-        const row = el('div', 'row');
-        row.append(el('span', 'grow', m.name + (m.has_index ? '' : ' (index 없음)')));
-        const del = el('button', null, '지우기');
-        del.onclick = async () => {
-          if (!confirm(`${m.name} 모델을 서버에서 지울까요?`)) return;
-          del.disabled = true;
-          try { await deleteModel(m.name); } catch (err) { modelsErr = err.message; }
-          models = null; loadModels();
-        };
-        row.append(del);
-        b.append(row);
-      }
-      b.append(el('b', 'xh', '모델 올리기'));
-      b.append(el('div', 'note', '노트북 Applio에서 학습해 나온 .pth와 .index 파일을 올립니다.'));
-      const name = field('모델 이름', '', 'text', '예: hoonjay_v1');
-      const pth = field('.pth 파일', '', 'file', ''); pth.accept = '.pth';
-      const idx = field('.index 파일 (선택)', '', 'file', ''); idx.accept = '.index';
-      const up = el('button', null, '올리기');
-      const upMsg = el('div', 'note');
-      up.onclick = async () => {
-        if (!name.value.trim() || !pth.files[0]) { upMsg.textContent = '모델 이름과 .pth 파일을 고르세요.'; return; }
-        up.disabled = true; upMsg.textContent = '올리는 중';
-        try { await uploadModel(name.value.trim(), pth.files[0], idx.files[0]); models = null; loadModels(); }
-        catch (err) { up.disabled = false; upMsg.textContent = '올리지 못했습니다: ' + err.message; }
-      };
-      const ub = el('div', 'xbtns'); ub.append(up);
-      b.append(ub, upMsg);
     });
   }
 
-  return { render, select: t => { selected = t; }, voicePaint };
+  return { render, select: t => { selected = t; if (editor && editor.t !== t) editor = null; }, voicePaint };
 }

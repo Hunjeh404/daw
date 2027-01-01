@@ -148,7 +148,7 @@ export class Engine {
 
   // 아직 음원이 없는 자리 (프로젝트에서 열었을 때)
   addMissingSource(info) {
-    const src = { sid: info.sid, idx: this.nextIdx++, name: info.name, frames: info.frames, ch: info.ch, scale: info.scale || 1, peaks: null, file: null, missing: true, float: !!info.float, midi: info.midi, vc: info.vc };
+    const src = { sid: info.sid, idx: this.nextIdx++, name: info.name, frames: info.frames, ch: info.ch, scale: info.scale || 1, peaks: null, file: null, missing: true, float: !!info.float, midi: info.midi, vc: info.vc, tune: info.tune };
     this.sources.set(src.sid, src);
     this.srcIdx.set(src.idx, src);
     return src;
@@ -175,7 +175,7 @@ export class Engine {
 
   get missingSources() {
     const generated = new Set(this.singleWav ? this.guided.parts.map(p => p.sid) : []);
-    return [...this.sources.values()].filter(s => s.missing && !s.vc && !generated.has(s.sid)
+    return [...this.sources.values()].filter(s => s.missing && !s.vc && !s.tune && !generated.has(s.sid)
       && (this.guidedIds.includes(s.sid) || this.tracks.some(t => t.clips.some(c => c.sid === s.sid))));
   }
 

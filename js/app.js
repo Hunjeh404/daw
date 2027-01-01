@@ -15,6 +15,7 @@ import { renderReplay } from './replay-render.js';
 import { initReplay } from './replay-ui.js';
 import { renderMidi } from './instrument.js';
 import { autoVoice } from './voice.js';
+import { restoreTunes, retune } from './tune.js';
 import { clearOldTakes } from './voice-cache.js';
 
 const engine = new Engine();
@@ -66,7 +67,7 @@ function restore(s) {
     if (!x) { t.clips = []; engine.updateSegs(t); return; }   // 그 뒤에 만든 빈 트랙
     Object.assign(t,{ clips: x.clips.map((c) => ({ ...c })), xfade: x.xfade, volumeDb: x.volumeDb, muted: x.muted, solo: x.solo, mix: { ...structuredClone(x.mix), voiceDry: t.mix.voiceDry } });   // 잔향 제거는 되돌리지 않으므로 지금 것을 남긴다
   });
-  for (const t of engine.tracks) engine.updateSegs(t);
+  for (const t of engine.tracks) { engine.updateSegs(t); retune(engine, t, mix.voicePaint); }
   const fixed = engine.mm.fixed;
   engine.mm = structuredClone(s.mm);
   if (!engine.mm.fixed?.scanned) engine.mm.fixed = fixed;   // 고정음 찾기는 되돌리지 않는다
@@ -842,8 +843,8 @@ const mix = initMix({
   onChange: () => { renderCompare(); for (const t of engine.tracks) updateHead(t); renderPanel(); redraw(); },
   voice: { addTrack: (t) => { renderTrack(t); orderRows(); afterChange(); }, redraw },
 });
-// 보컬 잔향 제거(필요할 때 자동)와 목소리 변환 트랙 다시 만들기
-const runVoice = () => autoVoice(engine, () => mix.voicePaint());
+// 보컬 잔향 제거(필요할 때 자동)와 튜닝한 보컬 다시 만들기
+const runVoice = () => { autoVoice(engine, () => { mix.voicePaint(); paintRelink(); }); restoreTunes(engine, mix.voicePaint); };
 
 // ---------- 내보내기 탭 ----------
 const exp = initExport({ engine, flash, sub, setBusy: (b) => { busy = b; if (!b) showStats(); }, onStop: updatePlayBtn });
